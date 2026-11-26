@@ -54,7 +54,7 @@ Print-lifecycle, steering, recovery, usage, and render tests cover delivery, rec
 Interrupt tests cover real worker cancellation and the run-scoped main-only shortcut. `interrupt-sdk.test.ts`
 drives actual SDK abort/settlement events and a `sendCustomMessage` completion wake without a pending resume.
 Alt+W matching is checked for legacy Meta and Kitty sequences; focused overlay handling remains Pi-owned.
-Tested with global Pi 1.6.0 and latest 1.6.0 SDK packages; live interactive terminal behavior is not e2e-covered.
+Tested with global Pi 1.6.1 and latest 1.6.1 SDK packages; live interactive terminal behavior is not e2e-covered.
 The real-RPC fixture supplies `session.isIdle`, required by Pi 1.5.1's orderly extension shutdown check.
 Its private `modes/rpc/rpc-mode.js` import is another test-only SDK layout/lifecycle dependency.
 Pi 1.5 validates our JSON Schema-compatible TypeBox tools through pi-schema; no TypeBox-only refinements
@@ -74,6 +74,12 @@ Rendering maps cached Text lines instead of mutating them. Worker model/reasonin
 explicit and saved on resume; Pi owns default-model selection and provider reasoning validation.
 Esc's `Operation aborted` tool results do not allocate workers or reservations for unstarted calls.
 No runtime changes were needed for these upstream fixes.
+
+Pi 1.6.1 compatibility: linear incomplete-line scanning and large post-compaction session loading
+are upstream fixes; RPC framing and saved-session formats are unchanged. Windows RPC bash cleanup
+is Pi-owned (tests run on Linux). Optional dialog `blockedKind` does not require changes to existing
+select/confirm/input calls. No runtime changes were needed; all 851 tests and the live saved-worker
+resume e2e passed with sessions enabled.
 
 ## Dependency maintenance
 Keep TypeScript on 5.9.3: 7.0.2 rejects the package export test's explicit-file compiler invocation
