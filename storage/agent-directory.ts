@@ -1,6 +1,5 @@
 /** Machine-wide directory of live main agents: unique names, status and inboxes. */
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { randomInt, randomUUID } from "node:crypto";
 import { AGENT_NAMES } from "../agent-names.js";
@@ -8,15 +7,25 @@ import { configuredEnv, type SubagentSettings } from "../settings.js";
 import { acquireNamesLock } from "./names-lock.js";
 import { readNamesRegistry } from "./names-registry.js";
 import { isRecord } from "./values.js";
+import { localPathFrom, machineEnv } from "./machine-env.js";
 
 export const AGENTS_DIR_ENV = "PI_SUBAGENT_AGENTS_DIR";
 const REJECTED_SUFFIX = ".rejected";
+/** Records refresh this often so other OS environments (WSL vs Windows) can judge liveness. */
+export const HEARTBEAT_MS = 20_000;
+/** Another environment's agent is listed while its heartbeat is this recent. */
+const FOREIGN_LIVE_MS = 90_000;
+/** Another environment's name stays reserved this long, covering sleep, before it may be pruned. */
+const FOREIGN_RESERVE_MS = 60 * 60_000;
 
 export type MainAgentStatus = "running" | "idle";
 
 export interface MainAgentRecord {
   version: 1;
   name: string;
+  /** OS environment; pids are only checked against records from the same one. */
+  host: string;
+  wslDistro?: string;
   pid: number;
   /** Distinguishes a reused pid where the OS exposes process start times (Linux). */
   pidStart?: string;
@@ -25,6 +34,7 @@ export interface MainAgentRecord {
   /** The agent's delegation-tree registry, so new names avoid its subagents. */
   namesFile?: string;
   status: MainAgentStatus;
+  updatedAt: number;
 }
 
 export interface ExternalMessage {
@@ -42,21 +52,10 @@ export function canonicalAgentName(name: string): string | undefined {
   return KNOWN_NAMES.get(name.toLowerCase());
 }
 
-/**
- * A local per-user location: pids are only meaningful on this machine. The temp
- * directory is used rather than the Pi agent directory, which may be shared with
- * another OS (e.g. WSL and Windows) whose pids mean something else.
- */
+/** Per-user and local to this machine; WSL shares the Windows temp directory with Windows. */
 export function agentsDirectory(settings?: SubagentSettings): string {
   const configured = configuredEnv(AGENTS_DIR_ENV, settings);
-  if (configured) return path.resolve(configured);
-  let user: string;
-  try {
-    user = os.userInfo().username;
-  } catch {
-    user = String(process.getuid?.() ?? "user");
-  }
-  return path.join(os.tmpdir(), `pi-subagent-agents-${user.replace(/[^a-zA-Z0-9_.-]+/g, "_")}`);
+  return configured ? path.resolve(configured) : machineEnv().defaultDirectory;
 }
 
 /**
@@ -106,27 +105,37 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
+const isForeign = (record: MainAgentRecord) => record.host !== machineEnv().host;
+
 function isLive(record: MainAgentRecord): boolean {
+  if (isForeign(record)) return Date.now() - record.updatedAt < FOREIGN_LIVE_MS;
   if (!isPidAlive(record.pid)) return false;
   const start = record.pidStart === undefined ? undefined : processStart(record.pid);
   return start === undefined || start === record.pidStart;
 }
 
-const sameHolder = (a: MainAgentRecord, b: MainAgentRecord) => a.pid === b.pid && a.sessionId === b.sessionId;
+/** Live, or another environment's agent that may only be asleep: its name stays taken. */
+const isReserved = (record: MainAgentRecord) =>
+  isLive(record) || (isForeign(record) && Date.now() - record.updatedAt < FOREIGN_RESERVE_MS);
+
+const sameHolder = (a: MainAgentRecord, b: MainAgentRecord) =>
+  a.host === b.host && a.pid === b.pid && a.sessionId === b.sessionId;
 
 export function isOwnRecord(record: MainAgentRecord, sessionId: string): boolean {
-  return record.pid === process.pid && record.sessionId === sessionId;
+  return !isForeign(record) && record.pid === process.pid && record.sessionId === sessionId;
 }
 
 function parseRecord(value: unknown): MainAgentRecord | undefined {
   if (!isRecord(value) || value.version !== 1) return undefined;
-  const { name, pid, pidStart, sessionId, cwd, namesFile, status } = value;
+  const { name, host, wslDistro, pid, pidStart, sessionId, cwd, namesFile, status, updatedAt } = value;
   if (typeof name !== "string" || !canonicalAgentName(name)) return undefined;
   if (typeof sessionId !== "string" || typeof cwd !== "string" || typeof pid !== "number") return undefined;
   if (status !== "running" && status !== "idle") return undefined;
   if (namesFile !== undefined && typeof namesFile !== "string") return undefined;
   if (pidStart !== undefined && typeof pidStart !== "string") return undefined;
-  return { version: 1, name, pid, pidStart, sessionId, cwd, namesFile, status };
+  if (typeof host !== "string" || typeof updatedAt !== "number") return undefined;
+  if (wslDistro !== undefined && typeof wslDistro !== "string") return undefined;
+  return { version: 1, name, host, wslDistro, pid, pidStart, sessionId, cwd, namesFile, status, updatedAt };
 }
 
 function readRecordFile(file: string): MainAgentRecord | undefined {
@@ -159,7 +168,7 @@ export function listMainAgents(dir: string): MainAgentRecord[] {
 function pruneStale(dir: string): void {
   for (const file of recordFiles(dir)) {
     const record = readRecordFile(file);
-    if (!record || !isLive(record)) fs.rmSync(file, { force: true });
+    if (!record || !isReserved(record)) fs.rmSync(file, { force: true });
   }
 }
 
@@ -185,9 +194,12 @@ export async function withAgentNamesLock<T>(dir: string, fn: () => T | Promise<T
 export function takenAgentNames(dir: string, extraNamesFiles: Array<string | undefined> = []): Set<string> {
   const taken = new Set<string>();
   const files = new Set(extraNamesFiles.filter((file): file is string => !!file));
-  for (const record of listMainAgents(dir)) {
+  for (const file of recordFiles(dir)) {
+    const record = readRecordFile(file);
+    if (!record || !isReserved(record)) continue;
     taken.add(record.name.toLowerCase());
-    if (record.namesFile) files.add(record.namesFile);
+    const namesFile = record.namesFile && localPathFrom(record.namesFile, record);
+    if (namesFile) files.add(namesFile);
   }
   for (const file of files) {
     try {
@@ -211,18 +223,23 @@ export interface ClaimRequest {
 
 export async function claimMainAgentName(dir: string, request: ClaimRequest): Promise<MainAgentRecord> {
   return withAgentNamesLock(dir, () => {
+    const env = machineEnv();
     const record: MainAgentRecord = {
       version: 1,
       name: "",
+      host: env.host,
+      ...(env.wslDistro ? { wslDistro: env.wslDistro } : {}),
       pid: process.pid,
       ...(OWN_START !== undefined ? { pidStart: OWN_START } : {}),
       sessionId: request.sessionId,
       cwd: request.cwd,
       ...(request.namesFile ? { namesFile: request.namesFile } : {}),
       status: request.status,
+      updatedAt: Date.now(),
     };
     const preferred = request.preferred ? canonicalAgentName(request.preferred) : undefined;
-    const current = preferred ? findMainAgent(dir, preferred) : undefined;
+    const currentFile = preferred ? readRecordFile(recordFile(dir, preferred)) : undefined;
+    const current = currentFile && isReserved(currentFile) ? currentFile : undefined;
     const taken = takenAgentNames(dir, [request.namesFile]);
     if (preferred && (current ? sameHolder(current, record) : !taken.has(preferred.toLowerCase())))
       record.name = preferred;
@@ -244,11 +261,13 @@ function clearInbox(dir: string, name: string): void {
   fs.rmSync(inboxDir(dir, name), { recursive: true, force: true });
 }
 
-/** Rewrite our record, unless another live holder now owns the name. */
-export function updateMainAgent(dir: string, record: MainAgentRecord): void {
+/** Refresh our record. False when another agent now holds the name (ours was pruned while asleep). */
+export function updateMainAgent(dir: string, record: MainAgentRecord): boolean {
   const current = readRecordFile(recordFile(dir, record.name));
-  if (current && !sameHolder(current, record) && isLive(current)) return;
+  if (current && !sameHolder(current, record)) return false;
+  record.updatedAt = Date.now();
   writeAtomic(recordFile(dir, record.name), record);
+  return true;
 }
 
 /** Keeps the inbox: a reload reclaims the name for the same session and still wants its messages. */

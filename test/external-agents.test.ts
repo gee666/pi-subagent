@@ -16,6 +16,7 @@ import {
   takeExternalMessages,
 } from "../storage/agent-directory.js";
 import { AGENT_NAMES } from "../agent-names.js";
+import { localPathFrom, machineEnv } from "../storage/machine-env.js";
 import { createExtensionHarness, hostDouble } from "./helpers/extension.js";
 
 function tempDir(prefix: string): string {
@@ -123,6 +124,52 @@ test("persisted names outside the pool are ignored and unsafe directories are re
     fs.rmSync(fs.realpathSync(link), { recursive: true, force: true });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("agents from another OS environment are live by heartbeat and keep their names reserved", async () => {
+  const dir = tempDir("pi-subagent-agents-");
+  try {
+    const own = await claimMainAgentName(dir, { sessionId: "own", cwd: "/own", status: "idle" });
+    const write = (name: string, updatedAt: number) => {
+      const file = path.join(dir, "agents", `${encodeURIComponent(name.toLowerCase())}.json`);
+      // A Windows pid means nothing here, so only the heartbeat counts.
+      fs.writeFileSync(file, JSON.stringify({ ...own, name, host: "win32:other", pid: 1, sessionId: name, updatedAt }));
+      return file;
+    };
+    const [fresh, sleeping, gone] = AGENT_NAMES.filter((name) => name !== own.name);
+    write(fresh, Date.now());
+    write(sleeping, Date.now() - 10 * 60_000);
+    const goneFile = write(gone, Date.now() - 2 * 60 * 60_000);
+    assert.deepEqual(
+      listMainAgents(dir)
+        .map((record) => record.name)
+        .sort(),
+      [fresh, own.name].sort(),
+    );
+    const next = await claimMainAgentName(dir, { preferred: sleeping, sessionId: "new", cwd: "/n", status: "idle" });
+    assert.notEqual(next.name, sleeping, "a sleeping agent's name stays reserved");
+    assert.equal(fs.existsSync(goneFile), false, "long-silent foreign records are pruned");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("paths recorded by WSL and Windows are translated for the other side", () => {
+  const env = machineEnv();
+  if (process.platform === "win32") {
+    assert.equal(localPathFrom("/mnt/c/Users/a/x.json", {}), "C:\\Users\\a\\x.json");
+    assert.equal(
+      localPathFrom("/home/a/x.json", { wslDistro: "Debian" }),
+      "\\\\wsl.localhost\\Debian\\home\\a\\x.json",
+    );
+  } else if (env.wslDistro) {
+    assert.equal(localPathFrom("C:\\Users\\a\\x.json", {}), "/mnt/c/Users/a/x.json");
+    assert.equal(localPathFrom(`\\\\wsl.localhost\\${env.wslDistro}\\home\\a\\x.json`, {}), "/home/a/x.json");
+    assert.equal(localPathFrom("/home/a/x.json", { wslDistro: `${env.wslDistro}-other` }), undefined);
+  } else {
+    assert.equal(localPathFrom("/home/a/x.json", {}), "/home/a/x.json");
+    assert.equal(localPathFrom("C:\\Users\\a\\x.json", {}), undefined);
   }
 });
 

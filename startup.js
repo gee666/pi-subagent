@@ -809,8 +809,7 @@ function saveSubagentSettings(cwd, scope, settings) {
 
 // storage/agent-directory.ts
 import * as fs8 from "node:fs";
-import * as os3 from "node:os";
-import * as path9 from "node:path";
+import * as path10 from "node:path";
 import { randomInt, randomUUID as randomUUID3 } from "node:crypto";
 
 // agent-names.ts
@@ -3010,34 +3009,97 @@ function writeNamesRegistry(file, registry) {
   fs7.renameSync(tmp, file);
 }
 async function updateNamesRegistry(file, fn) {
-  const release = await acquireNamesLock(file);
+  const release2 = await acquireNamesLock(file);
   try {
     const registry = readNamesRegistry(file);
     const result = fn(registry);
     writeNamesRegistry(file, registry);
     return result;
   } finally {
-    release();
+    release2();
   }
+}
+
+// storage/machine-env.ts
+import { execFileSync } from "node:child_process";
+import * as os3 from "node:os";
+import * as path9 from "node:path";
+var safe = (value) => value.replace(/[^a-zA-Z0-9_.-]+/g, "_");
+function localUser() {
+  try {
+    return os3.userInfo().username;
+  } catch {
+    return String(process.getuid?.() ?? "user");
+  }
+}
+function windowsTempFromWsl() {
+  try {
+    const out = execFileSync("cmd.exe", ["/d", "/c", "echo %TEMP%^|%USERNAME%"], {
+      encoding: "utf8",
+      timeout: 5e3,
+      stdio: ["ignore", "pipe", "ignore"],
+      cwd: "/"
+    }).trim();
+    const [temp, user] = out.split("|");
+    if (!temp || !user || temp.includes("%")) return void 0;
+    const directory = execFileSync("wslpath", ["-u", temp], { encoding: "utf8", timeout: 5e3 }).trim();
+    return directory ? { directory, user } : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function detect() {
+  const wsl = process.platform === "linux" && (!!process.env.WSL_DISTRO_NAME || /microsoft/i.test(os3.release()));
+  if (wsl) {
+    const distro = process.env.WSL_DISTRO_NAME || "wsl";
+    const windows = windowsTempFromWsl();
+    if (windows)
+      return {
+        host: `wsl:${distro}`,
+        wslDistro: distro,
+        defaultDirectory: path9.join(windows.directory, `pi-subagent-agents-${safe(windows.user)}`)
+      };
+  }
+  return {
+    host: `${process.platform}:${os3.hostname()}`,
+    ...wsl ? { wslDistro: process.env.WSL_DISTRO_NAME || "wsl" } : {},
+    defaultDirectory: path9.join(os3.tmpdir(), `pi-subagent-agents-${safe(localUser())}`)
+  };
+}
+var cached;
+function machineEnv() {
+  return cached ??= detect();
+}
+function localPathFrom(recorded, from) {
+  const own = machineEnv();
+  const drive = /^([A-Za-z]):[\\/](.*)$/.exec(recorded);
+  const unc = /^\\\\wsl(?:\.localhost|\$)\\([^\\]+)\\(.*)$/i.exec(recorded);
+  if (process.platform === "win32") {
+    if (!recorded.startsWith("/")) return recorded;
+    const mount = /^\/mnt\/([a-z])\/(.*)$/.exec(recorded);
+    if (mount) return `${mount[1].toUpperCase()}:\\${mount[2].replace(/\//g, "\\")}`;
+    return from.wslDistro ? `\\\\wsl.localhost\\${from.wslDistro}${recorded.replace(/\//g, "\\")}` : void 0;
+  }
+  if (own.wslDistro && drive) return `/mnt/${drive[1].toLowerCase()}/${drive[2].replace(/\\/g, "/")}`;
+  if (own.wslDistro && unc && unc[1].toLowerCase() === own.wslDistro.toLowerCase())
+    return `/${unc[2].replace(/\\/g, "/")}`;
+  if (!recorded.startsWith("/")) return void 0;
+  return !from.wslDistro || from.wslDistro === own.wslDistro ? recorded : void 0;
 }
 
 // storage/agent-directory.ts
 var AGENTS_DIR_ENV = "PI_SUBAGENT_AGENTS_DIR";
 var REJECTED_SUFFIX = ".rejected";
+var HEARTBEAT_MS = 2e4;
+var FOREIGN_LIVE_MS = 9e4;
+var FOREIGN_RESERVE_MS = 60 * 6e4;
 var KNOWN_NAMES = new Map(AGENT_NAMES.map((name) => [name.toLowerCase(), name]));
 function canonicalAgentName(name) {
   return KNOWN_NAMES.get(name.toLowerCase());
 }
 function agentsDirectory(settings) {
   const configured = configuredEnv(AGENTS_DIR_ENV, settings);
-  if (configured) return path9.resolve(configured);
-  let user;
-  try {
-    user = os3.userInfo().username;
-  } catch {
-    user = String(process.getuid?.() ?? "user");
-  }
-  return path9.join(os3.tmpdir(), `pi-subagent-agents-${user.replace(/[^a-zA-Z0-9_.-]+/g, "_")}`);
+  return configured ? path10.resolve(configured) : machineEnv().defaultDirectory;
 }
 function ensureAgentsDir(dir) {
   fs8.mkdirSync(dir, { recursive: true, mode: 448 });
@@ -3050,10 +3112,10 @@ function ensureAgentsDir(dir) {
   if ((stat.mode & 63) !== 0) fs8.chmodSync(dir, 448);
 }
 var fileKey = (name) => encodeURIComponent(name.toLowerCase());
-var recordFile = (dir, name) => path9.join(dir, "agents", `${fileKey(name)}.json`);
-var inboxDir = (dir, name) => path9.join(dir, "inbox", fileKey(name));
+var recordFile = (dir, name) => path10.join(dir, "agents", `${fileKey(name)}.json`);
+var inboxDir = (dir, name) => path10.join(dir, "inbox", fileKey(name));
 function writeAtomic(file, value) {
-  fs8.mkdirSync(path9.dirname(file), { recursive: true, mode: 448 });
+  fs8.mkdirSync(path10.dirname(file), { recursive: true, mode: 448 });
   const tmp = `${file}.tmp-${process.pid}-${randomUUID3()}`;
   fs8.writeFileSync(tmp, JSON.stringify(value), { encoding: "utf8", mode: 384 });
   fs8.renameSync(tmp, file);
@@ -3075,24 +3137,29 @@ function isPidAlive(pid) {
     return isRecord2(err) && err.code === "EPERM";
   }
 }
+var isForeign = (record3) => record3.host !== machineEnv().host;
 function isLive(record3) {
+  if (isForeign(record3)) return Date.now() - record3.updatedAt < FOREIGN_LIVE_MS;
   if (!isPidAlive(record3.pid)) return false;
   const start = record3.pidStart === void 0 ? void 0 : processStart(record3.pid);
   return start === void 0 || start === record3.pidStart;
 }
-var sameHolder = (a, b) => a.pid === b.pid && a.sessionId === b.sessionId;
+var isReserved = (record3) => isLive(record3) || isForeign(record3) && Date.now() - record3.updatedAt < FOREIGN_RESERVE_MS;
+var sameHolder = (a, b) => a.host === b.host && a.pid === b.pid && a.sessionId === b.sessionId;
 function isOwnRecord(record3, sessionId) {
-  return record3.pid === process.pid && record3.sessionId === sessionId;
+  return !isForeign(record3) && record3.pid === process.pid && record3.sessionId === sessionId;
 }
 function parseRecord(value) {
   if (!isRecord2(value) || value.version !== 1) return void 0;
-  const { name, pid, pidStart, sessionId, cwd, namesFile, status } = value;
+  const { name, host, wslDistro, pid, pidStart, sessionId, cwd, namesFile, status, updatedAt } = value;
   if (typeof name !== "string" || !canonicalAgentName(name)) return void 0;
   if (typeof sessionId !== "string" || typeof cwd !== "string" || typeof pid !== "number") return void 0;
   if (status !== "running" && status !== "idle") return void 0;
   if (namesFile !== void 0 && typeof namesFile !== "string") return void 0;
   if (pidStart !== void 0 && typeof pidStart !== "string") return void 0;
-  return { version: 1, name, pid, pidStart, sessionId, cwd, namesFile, status };
+  if (typeof host !== "string" || typeof updatedAt !== "number") return void 0;
+  if (wslDistro !== void 0 && typeof wslDistro !== "string") return void 0;
+  return { version: 1, name, host, wslDistro, pid, pidStart, sessionId, cwd, namesFile, status, updatedAt };
 }
 function readRecordFile(file) {
   try {
@@ -3103,7 +3170,7 @@ function readRecordFile(file) {
 }
 function recordFiles(dir) {
   try {
-    return fs8.readdirSync(path9.join(dir, "agents")).filter((file) => file.endsWith(".json")).map((file) => path9.join(dir, "agents", file));
+    return fs8.readdirSync(path10.join(dir, "agents")).filter((file) => file.endsWith(".json")).map((file) => path10.join(dir, "agents", file));
   } catch {
     return [];
   }
@@ -3114,7 +3181,7 @@ function listMainAgents(dir) {
 function pruneStale(dir) {
   for (const file of recordFiles(dir)) {
     const record3 = readRecordFile(file);
-    if (!record3 || !isLive(record3)) fs8.rmSync(file, { force: true });
+    if (!record3 || !isReserved(record3)) fs8.rmSync(file, { force: true });
   }
 }
 function findMainAgent(dir, name) {
@@ -3124,20 +3191,23 @@ function findMainAgent(dir, name) {
 }
 async function withAgentNamesLock(dir, fn) {
   ensureAgentsDir(dir);
-  const release = await acquireNamesLock(path9.join(dir, "names"));
+  const release2 = await acquireNamesLock(path10.join(dir, "names"));
   try {
     pruneStale(dir);
     return await fn();
   } finally {
-    release();
+    release2();
   }
 }
 function takenAgentNames(dir, extraNamesFiles = []) {
   const taken = /* @__PURE__ */ new Set();
   const files = new Set(extraNamesFiles.filter((file) => !!file));
-  for (const record3 of listMainAgents(dir)) {
+  for (const file of recordFiles(dir)) {
+    const record3 = readRecordFile(file);
+    if (!record3 || !isReserved(record3)) continue;
     taken.add(record3.name.toLowerCase());
-    if (record3.namesFile) files.add(record3.namesFile);
+    const namesFile = record3.namesFile && localPathFrom(record3.namesFile, record3);
+    if (namesFile) files.add(namesFile);
   }
   for (const file of files) {
     try {
@@ -3150,18 +3220,23 @@ function takenAgentNames(dir, extraNamesFiles = []) {
 }
 async function claimMainAgentName(dir, request) {
   return withAgentNamesLock(dir, () => {
+    const env = machineEnv();
     const record3 = {
       version: 1,
       name: "",
+      host: env.host,
+      ...env.wslDistro ? { wslDistro: env.wslDistro } : {},
       pid: process.pid,
       ...OWN_START !== void 0 ? { pidStart: OWN_START } : {},
       sessionId: request.sessionId,
       cwd: request.cwd,
       ...request.namesFile ? { namesFile: request.namesFile } : {},
-      status: request.status
+      status: request.status,
+      updatedAt: Date.now()
     };
     const preferred = request.preferred ? canonicalAgentName(request.preferred) : void 0;
-    const current = preferred ? findMainAgent(dir, preferred) : void 0;
+    const currentFile = preferred ? readRecordFile(recordFile(dir, preferred)) : void 0;
+    const current = currentFile && isReserved(currentFile) ? currentFile : void 0;
     const taken = takenAgentNames(dir, [request.namesFile]);
     if (preferred && (current ? sameHolder(current, record3) : !taken.has(preferred.toLowerCase())))
       record3.name = preferred;
@@ -3182,8 +3257,10 @@ function clearInbox(dir, name) {
 }
 function updateMainAgent(dir, record3) {
   const current = readRecordFile(recordFile(dir, record3.name));
-  if (current && !sameHolder(current, record3) && isLive(current)) return;
+  if (current && !sameHolder(current, record3)) return false;
+  record3.updatedAt = Date.now();
   writeAtomic(recordFile(dir, record3.name), record3);
+  return true;
 }
 function releaseMainAgent(dir, record3) {
   const file = recordFile(dir, record3.name);
@@ -3193,7 +3270,7 @@ function releaseMainAgent(dir, record3) {
 var messageSequence = 0;
 function postExternalMessage(dir, to, message) {
   const order = `${Date.now().toString(36).padStart(10, "0")}-${(messageSequence++).toString(36).padStart(8, "0")}`;
-  const file = path9.join(inboxDir(dir, to.name), `${order}-${randomUUID3()}.json`);
+  const file = path10.join(inboxDir(dir, to.name), `${order}-${randomUUID3()}.json`);
   writeAtomic(file, { ...message, toSessionId: to.sessionId });
   return file;
 }
@@ -3221,7 +3298,7 @@ function takeExternalMessages(dir, record3) {
   }
   const messages = [];
   for (const file of files) {
-    const full = path9.join(inbox, file);
+    const full = path10.join(inbox, file);
     let parsed;
     try {
       parsed = parseMessage(JSON.parse(fs8.readFileSync(full, "utf8")));
@@ -3315,10 +3392,10 @@ var finalOutputs = /* @__PURE__ */ new WeakMap();
 function getFinalOutput(messages, fallback) {
   if (!Array.isArray(messages)) return fallback ?? "";
   const history = messages;
-  const cached = finalOutputs.get(history);
-  const appended = cached && cached.length <= history.length && (cached.length === 0 || history[cached.length - 1] === cached.last);
-  let output = appended ? cached.output : void 0;
-  search: for (let i = history.length - 1; i >= (appended ? cached.length : 0); i--) {
+  const cached2 = finalOutputs.get(history);
+  const appended = cached2 && cached2.length <= history.length && (cached2.length === 0 || history[cached2.length - 1] === cached2.last);
+  let output = appended ? cached2.output : void 0;
+  search: for (let i = history.length - 1; i >= (appended ? cached2.length : 0); i--) {
     const msg = history[i];
     if (isRecord4(msg) && msg.role === "assistant" && Array.isArray(msg.content)) {
       for (let j = msg.content.length - 1; j >= 0; j--) {
@@ -3691,15 +3768,15 @@ function buildSubagentDetails(mode, delegationMode, projectAgentsDir, results) {
 
 // extension/runtime.ts
 import { truncateToWidth } from "@earendil-works/pi-tui";
-import * as path16 from "node:path";
+import * as path17 from "node:path";
 
 // resume.ts
-import * as path12 from "node:path";
+import * as path13 from "node:path";
 
 // agents.ts
 import { getAgentDir as getAgentDir4, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import * as fs9 from "node:fs";
-import * as path10 from "node:path";
+import * as path11 from "node:path";
 var DEFAULT_AGENT = {
   name: "",
   description: "",
@@ -3717,9 +3794,9 @@ function isDirectory(p) {
 function findNearestProjectAgentsDir(cwd) {
   let dir = cwd;
   while (true) {
-    const candidate = path10.join(dir, ".pi", "agents");
+    const candidate = path11.join(dir, ".pi", "agents");
     if (isDirectory(candidate)) return candidate;
-    const parent = path10.dirname(dir);
+    const parent = path11.dirname(dir);
     if (parent === dir) return null;
     dir = parent;
   }
@@ -3809,7 +3886,7 @@ function loadAgentsFromDir(dir, source) {
   for (const entry of entries) {
     if (!entry.name.endsWith(".md")) continue;
     if (!entry.isFile() && !entry.isSymbolicLink()) continue;
-    const agent = parseAgentFile(path10.join(dir, entry.name), source);
+    const agent = parseAgentFile(path11.join(dir, entry.name), source);
     if (agent) agents.push(agent);
   }
   return agents;
@@ -3847,7 +3924,7 @@ function filterAdvertisedAgents(agents, targetDepth, maxDepth, delegationStack, 
   return agents.filter((agent) => isAgentEnabledAtLayer(agent, targetDepth, maxDepth) && !blocked?.has(agent.name));
 }
 function discoverAgents(cwd, scope, _settings) {
-  const userDir = path10.join(getAgentDir4(), "agents");
+  const userDir = path11.join(getAgentDir4(), "agents");
   const projectAgentsDir = findNearestProjectAgentsDir(cwd);
   const userAgents = loadAgentsFromDir(userDir, "user");
   const projectAgents = projectAgentsDir ? loadAgentsFromDir(projectAgentsDir, "project") : [];
@@ -3858,7 +3935,7 @@ function discoverAgents(cwd, scope, _settings) {
 
 // storage/names-identity.ts
 import * as fs10 from "node:fs";
-import * as path11 from "node:path";
+import * as path12 from "node:path";
 var SUBAGENT_NAMES_FILE_ENV = "PI_SUBAGENT_NAMES_FILE";
 var SUBAGENT_NAMES_CUSTOM_TYPE = "pi-subagent-names";
 function registryHasAgents(file) {
@@ -3911,7 +3988,7 @@ function findAncestorNamesFile(sessionRoot, currentSessionId, currentHeader) {
   let id = currentSessionId;
   let header = isRecord2(currentHeader) ? currentHeader : void 0;
   for (let depth = 0; depth < ANCESTOR_WALK_LIMIT && id; depth++) {
-    const candidate = path11.join(sessionRoot, sanitizePathComponent(id), "subagent-names.json");
+    const candidate = path12.join(sessionRoot, sanitizePathComponent(id), "subagent-names.json");
     try {
       if (fs10.existsSync(candidate)) return { namesFile: candidate, ownerId: id };
     } catch {
@@ -3929,7 +4006,7 @@ function getInheritedNamesFile() {
 }
 function getNamesFilePath(sessionRoot, topLevelSessionId, inherited = INHERITED_NAMES_FILE) {
   if (inherited) return inherited;
-  return path11.join(sessionRoot, sanitizePathComponent(topLevelSessionId), "subagent-names.json");
+  return path12.join(sessionRoot, sanitizePathComponent(topLevelSessionId), "subagent-names.json");
 }
 
 // storage/stopped-workers.ts
@@ -4159,14 +4236,14 @@ function getDefaultSubagentSessionRoot(ctx) {
   if (inheritedRoot) return inheritedRoot;
   const mainSessionDir = ctx.sessionManager.getSessionDir?.();
   if (typeof mainSessionDir === "string" && mainSessionDir.length > 0) {
-    return path12.join(mainSessionDir, "subagents");
+    return path13.join(mainSessionDir, "subagents");
   }
-  return path12.join(getAgentDir5(), "sessions", "subagents");
+  return path13.join(getAgentDir5(), "sessions", "subagents");
 }
 function buildSubagentSessionDir(root, parentSessionId, toolCallId, index) {
   const safeParent = sanitizePathComponent(parentSessionId);
   const safeTool = sanitizePathComponent(toolCallId);
-  return path12.join(root, safeParent, safeTool, String(index));
+  return path13.join(root, safeParent, safeTool, String(index));
 }
 function branchEntries(ctx) {
   const leafId = ctx.sessionManager.getLeafId?.();
@@ -4390,16 +4467,16 @@ function selectParentModelForSubagent(currentModel, modelBeforeSynthetic, histor
 import * as fs13 from "node:fs";
 
 // names.ts
-import * as path14 from "node:path";
+import * as path15 from "node:path";
 import { randomInt as randomInt2 } from "node:crypto";
 
 // storage/session-fork.ts
 import * as fs11 from "node:fs";
-import * as path13 from "node:path";
+import * as path14 from "node:path";
 function latestSessionFile(sessionDir) {
   try {
     const entries = fs11.readdirSync(sessionDir).filter((name) => name.endsWith(".jsonl")).map((name) => {
-      const file = path13.join(sessionDir, name);
+      const file = path14.join(sessionDir, name);
       return { file, mtimeMs: fs11.statSync(file).mtimeMs };
     }).sort((a, b) => b.mtimeMs - a.mtimeMs);
     return entries[0]?.file;
@@ -4411,7 +4488,7 @@ function forkSessionInto(originalSessionDir, forkSessionDir) {
   const source = latestSessionFile(originalSessionDir);
   if (!source) return false;
   fs11.mkdirSync(forkSessionDir, { recursive: true });
-  const target = path13.join(forkSessionDir, path13.basename(source));
+  const target = path14.join(forkSessionDir, path14.basename(source));
   const forkSuffix = `fork-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   try {
     const lines = fs11.readFileSync(source, "utf8").split("\n");
@@ -4500,8 +4577,8 @@ async function updateNameRecord(file, name, patch) {
   });
 }
 function buildForkSessionDir(namesFile, name, resumerSessionId) {
-  return path14.join(
-    path14.dirname(namesFile),
+  return path15.join(
+    path15.dirname(namesFile),
     "forks",
     sanitizePathComponent(name),
     sanitizePathComponent(resumerSessionId)
@@ -4769,11 +4846,11 @@ function formatLiveLogEntryBody(entry, theme) {
 
 // ui/session.ts
 import * as fs12 from "node:fs";
-import * as path15 from "node:path";
+import * as path16 from "node:path";
 function sessionFilesIn(sessionDir) {
   try {
     return fs12.readdirSync(sessionDir).filter((name) => name.endsWith(".jsonl")).map((name) => {
-      const file = path15.join(sessionDir, name);
+      const file = path16.join(sessionDir, name);
       return { file, mtimeMs: fs12.statSync(file).mtimeMs };
     }).sort((a, b) => a.mtimeMs - b.mtimeMs).map((entry) => entry.file);
   } catch {
@@ -5406,7 +5483,7 @@ function ensureBudget(state) {
       }
     }
     state.currentBudget = createBudget(
-      path16.join(
+      path17.join(
         state.currentSubagentSessionRoot,
         state.currentSessionId.replace(/[^a-zA-Z0-9_.-]+/g, "_"),
         "subagent-budget"
@@ -5462,18 +5539,18 @@ function getSessionDirForTask(state, toolCallId, index) {
 
 // broker/files.ts
 import * as fs17 from "node:fs";
-import * as path19 from "node:path";
+import * as path20 from "node:path";
 import { createHash as createHash2, createHmac, timingSafeEqual } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
 // storage/tree-concurrency.ts
 import * as fs16 from "node:fs";
-import * as path18 from "node:path";
+import * as path19 from "node:path";
 import { randomUUID as randomUUID5 } from "node:crypto";
 
 // storage/tree-concurrency-ledger.ts
 import * as fs15 from "node:fs";
-import * as path17 from "node:path";
+import * as path18 from "node:path";
 import { randomUUID as randomUUID4 } from "node:crypto";
 
 // storage/tree-concurrency-process.ts
@@ -5600,16 +5677,16 @@ function readLedger(directory) {
     if (!Number.isSafeInteger(revision) || revision < 0) throw new Error("No committed state");
     return {
       revision,
-      state: decodeState2(JSON.parse(fs15.readFileSync(path17.join(directory, `state-${revision}.json`), "utf8")))
+      state: decodeState2(JSON.parse(fs15.readFileSync(path18.join(directory, `state-${revision}.json`), "utf8")))
     };
   } catch (error) {
     throw new Error(`Cannot read global tree concurrency at ${directory}; launches blocked: ${String(error)}`);
   }
 }
 function commitLedger(directory, revision, state) {
-  const temporaryDirectory = path17.join(directory, "tmp");
+  const temporaryDirectory = path18.join(directory, "tmp");
   fs15.mkdirSync(temporaryDirectory, { recursive: true, mode: 448 });
-  const candidate = path17.join(temporaryDirectory, `${process.pid}-${randomUUID4()}.json`);
+  const candidate = path18.join(temporaryDirectory, `${process.pid}-${randomUUID4()}.json`);
   const fd = fs15.openSync(candidate, "wx", 384);
   try {
     try {
@@ -5619,7 +5696,7 @@ function commitLedger(directory, revision, state) {
       fs15.closeSync(fd);
     }
     try {
-      fs15.linkSync(candidate, path17.join(directory, `state-${revision}.json`));
+      fs15.linkSync(candidate, path18.join(directory, `state-${revision}.json`));
       return true;
     } catch (error) {
       if (error.code === "EEXIST") return false;
@@ -5675,7 +5752,7 @@ function matchesProcess(pid, startTime) {
 var TreeConcurrencyStore = class {
   directory;
   constructor(directory) {
-    this.directory = path18.resolve(directory);
+    this.directory = path19.resolve(directory);
     readLedger(this.directory);
   }
   transaction(change) {
@@ -5854,9 +5931,9 @@ function createTreeConcurrencyStore(options = {}) {
   if (!validLimit(limit)) throw new Error("Global concurrency limit must be a positive safe integer");
   let directory = options.directory;
   if (!directory) {
-    const temporaryRoot = path18.resolve("tmp");
+    const temporaryRoot = path19.resolve("tmp");
     fs16.mkdirSync(temporaryRoot, { recursive: true });
-    directory = fs16.mkdtempSync(path18.join(temporaryRoot, "tree-concurrency-"));
+    directory = fs16.mkdtempSync(path19.join(temporaryRoot, "tree-concurrency-"));
   } else {
     fs16.mkdirSync(directory, { recursive: true, mode: 448 });
   }
@@ -5870,10 +5947,10 @@ function openTreeConcurrencyStore(directory) {
 // broker/files.ts
 function brokerPath(endpoint, kind, id) {
   if (!/^[a-f0-9]{64}$/.test(id)) throw new Error("Invalid broker job identity.");
-  return path19.join(endpoint.directory, kind, `${id}.json`);
+  return path20.join(endpoint.directory, kind, `${id}.json`);
 }
 function writeExclusive(file, value) {
-  fs17.mkdirSync(path19.dirname(file), { recursive: true, mode: 448 });
+  fs17.mkdirSync(path20.dirname(file), { recursive: true, mode: 448 });
   const fd = fs17.openSync(file, "wx", 384);
   try {
     fs17.writeFileSync(fd, JSON.stringify(value));
@@ -5883,11 +5960,11 @@ function writeExclusive(file, value) {
   }
 }
 function readManifest(endpoint) {
-  const secret = fs17.readFileSync(path19.join(endpoint.directory, "secret"), "utf8");
+  const secret = fs17.readFileSync(path20.join(endpoint.directory, "secret"), "utf8");
   const a = Buffer.from(secret), b = Buffer.from(endpoint.secret);
   if (a.length !== b.length || !timingSafeEqual(a, b)) throw new Error("Invalid broker credentials.");
   const manifest = JSON.parse(
-    fs17.readFileSync(path19.join(endpoint.directory, "manifest.json"), "utf8")
+    fs17.readFileSync(path20.join(endpoint.directory, "manifest.json"), "utf8")
   );
   if (manifest.version !== 1 || !matchesProcess(manifest.rootPid, manifest.rootStartTime))
     throw new Error("The root worker broker is unavailable. Saved work was not relaunched.");
@@ -5905,7 +5982,7 @@ function readBrokerJob(endpoint, id) {
 }
 function listBrokerJobs(endpoint, pendingOnly = false) {
   readManifest(endpoint);
-  const ready = path19.join(endpoint.directory, "ready");
+  const ready = path20.join(endpoint.directory, "ready");
   if (!fs17.existsSync(ready)) return [];
   return fs17.readdirSync(ready).filter(
     (file) => /^[a-f0-9]{64}\.json$/.test(file) && (!pendingOnly || !fs17.existsSync(brokerPath(endpoint, "finished", file.slice(0, -5))))
@@ -5958,7 +6035,7 @@ async function watchBrokerJob(endpoint, id, signal, onLead) {
   const seen = /* @__PURE__ */ new Set();
   for (; ; ) {
     signal?.throwIfAborted();
-    const leads = path19.join(endpoint.directory, "leads", id);
+    const leads = path20.join(endpoint.directory, "leads", id);
     if (onLead && fs17.existsSync(leads)) {
       const spec = readBrokerJob(endpoint, id);
       const store = openTreeConcurrencyStore(readManifest(endpoint).concurrencyDirectory);
@@ -5966,7 +6043,7 @@ async function watchBrokerJob(endpoint, id, signal, onLead) {
       for (const file of fs17.readdirSync(leads)) {
         if (seen.has(file)) continue;
         seen.add(file);
-        const event = JSON.parse(fs17.readFileSync(path19.join(leads, file), "utf8"));
+        const event = JSON.parse(fs17.readFileSync(path20.join(leads, file), "utf8"));
         if (parent?.status === "running" && parent.pid === process.pid && event.ownerPid === process.pid)
           onLead(String(event.message));
       }
@@ -5988,7 +6065,7 @@ var BROKER_SECRET_ENV = "PI_SUBAGENT_BROKER_SECRET";
 
 // broker/commands.ts
 import * as fs18 from "node:fs";
-import * as path20 from "node:path";
+import * as path21 from "node:path";
 import { createHash as createHash3, createHmac as createHmac2, randomUUID as randomUUID6 } from "node:crypto";
 import { setTimeout as delay2 } from "node:timers/promises";
 async function steerBrokerJob(endpoint, ownerToken, targetToken, message) {
@@ -5999,7 +6076,7 @@ async function steerBrokerJob(endpoint, ownerToken, targetToken, message) {
   const mac = createHmac2("sha256", endpoint.secret).update(JSON.stringify(request)).digest("hex");
   commitCommand(endpoint, id, { request, mac });
   if (target?.status === "queued") return true;
-  const reply = path20.join(endpoint.directory, "command-results", `${id}.json`);
+  const reply = path21.join(endpoint.directory, "command-results", `${id}.json`);
   for (; ; ) {
     if (fs18.existsSync(reply)) {
       try {
@@ -6017,7 +6094,7 @@ async function sendBrokerLead(endpoint, senderToken, message) {
   const request = { id, ordered: true, kind: "lead", senderToken, message };
   const mac = createHmac2("sha256", endpoint.secret).update(JSON.stringify(request)).digest("hex");
   commitCommand(endpoint, id, { request, mac });
-  const reply = path20.join(endpoint.directory, "command-results", `${id}.json`);
+  const reply = path21.join(endpoint.directory, "command-results", `${id}.json`);
   const deadline = Date.now() + 3e4;
   while (Date.now() < deadline) {
     if (fs18.existsSync(reply)) {
@@ -6041,11 +6118,11 @@ function syncDirectory(directory) {
   }
 }
 function commitCommand(endpoint, id, envelope) {
-  writeExclusive(path20.join(endpoint.directory, "commands", `${id}.json`), envelope);
-  writeExclusive(path20.join(endpoint.directory, "command-ready", `${id}.json`), { id });
-  syncDirectory(path20.join(endpoint.directory, "commands"));
-  syncDirectory(path20.join(endpoint.directory, "command-ready"));
-  const fd = fs18.openSync(path20.join(endpoint.directory, "command-order"), "a", 384);
+  writeExclusive(path21.join(endpoint.directory, "commands", `${id}.json`), envelope);
+  writeExclusive(path21.join(endpoint.directory, "command-ready", `${id}.json`), { id });
+  syncDirectory(path21.join(endpoint.directory, "commands"));
+  syncDirectory(path21.join(endpoint.directory, "command-ready"));
+  const fd = fs18.openSync(path21.join(endpoint.directory, "command-order"), "a", 384);
   try {
     const record3 = `
 ${id}
@@ -6061,26 +6138,26 @@ var pending = /* @__PURE__ */ new WeakMap();
 function processBrokerCommands(endpoint, store, handles) {
   let active = pending.get(handles);
   if (!active) pending.set(handles, active = /* @__PURE__ */ new Map());
-  const directory = path20.join(endpoint.directory, "command-ready");
+  const directory = path21.join(endpoint.directory, "command-ready");
   if (!fs18.existsSync(directory)) return;
   const ready = fs18.readdirSync(directory).filter(
-    (file) => /^[a-f0-9]{64}\.json$/.test(file) && !fs18.existsSync(path20.join(endpoint.directory, "command-results", file))
+    (file) => /^[a-f0-9]{64}\.json$/.test(file) && !fs18.existsSync(path21.join(endpoint.directory, "command-results", file))
   );
-  const orderFile = path20.join(endpoint.directory, "command-order");
+  const orderFile = path21.join(endpoint.directory, "command-order");
   const log = fs18.existsSync(orderFile) ? fs18.readFileSync(orderFile, "utf8") : "";
   const logged = log.slice(0, log.lastIndexOf("\n") + 1).split("\n").filter((id) => /^[a-f0-9]{64}$/.test(id)).map((id) => `${id}.json`);
   const legacy = ready.filter((file) => {
-    const { request } = JSON.parse(fs18.readFileSync(path20.join(endpoint.directory, "commands", file), "utf8"));
+    const { request } = JSON.parse(fs18.readFileSync(path21.join(endpoint.directory, "commands", file), "utf8"));
     return request.ordered !== true;
   }).sort(
-    (a, b) => fs18.statSync(path20.join(directory, a)).mtimeMs - fs18.statSync(path20.join(directory, b)).mtimeMs || a.localeCompare(b)
+    (a, b) => fs18.statSync(path21.join(directory, a)).mtimeMs - fs18.statSync(path21.join(directory, b)).mtimeMs || a.localeCompare(b)
   );
   const blocked = /* @__PURE__ */ new Set();
   for (const file of /* @__PURE__ */ new Set([...legacy, ...logged])) {
-    if (!fs18.existsSync(path20.join(directory, file))) continue;
-    const reply = path20.join(endpoint.directory, "command-results", file);
+    if (!fs18.existsSync(path21.join(directory, file))) continue;
+    const reply = path21.join(endpoint.directory, "command-results", file);
     if (fs18.existsSync(reply)) continue;
-    const { request, mac } = JSON.parse(fs18.readFileSync(path20.join(endpoint.directory, "commands", file), "utf8"));
+    const { request, mac } = JSON.parse(fs18.readFileSync(path21.join(endpoint.directory, "commands", file), "utf8"));
     const expected = createHmac2("sha256", endpoint.secret).update(JSON.stringify(request)).digest("hex");
     if (mac !== expected) throw new Error("Invalid broker command credentials.");
     const lead = request.kind === "lead";
@@ -6388,8 +6465,8 @@ async function restoreBrokerJobs(state, ctx) {
 var deliveryCounts = /* @__PURE__ */ new WeakMap();
 function pendingCount(state) {
   const map = state.pendingCompletionDeliveries ??= /* @__PURE__ */ new Map();
-  const cached = deliveryCounts.get(map);
-  if (cached?.generation === state.lifecycleGeneration && cached.size === map.size) return cached.count;
+  const cached2 = deliveryCounts.get(map);
+  if (cached2?.generation === state.lifecycleGeneration && cached2.size === map.size) return cached2.count;
   let count = 0;
   for (const generation of map.values()) if (generation === state.lifecycleGeneration) count++;
   deliveryCounts.set(map, { generation: state.lifecycleGeneration, size: map.size, count });
@@ -6776,6 +6853,12 @@ function poll(state, generation) {
   const main = state.mainAgent;
   if (!main || !state.sessionActive || generation !== state.lifecycleGeneration) return;
   try {
+    if (Date.now() - main.record.updatedAt >= HEARTBEAT_MS && !updateMainAgent(main.dir, main.record)) {
+      const ctx = state.latestSessionCtx;
+      stopMainAgent(state);
+      if (ctx) void syncMainAgent(state, ctx);
+      return;
+    }
     for (const message of takeExternalMessages(main.dir, main.record))
       notifyLead(state, formatExternalMessage(message), generation);
   } catch (error) {
@@ -7071,26 +7154,26 @@ var SUBAGENT_FALLBACK_MODEL_ENV2 = "PI_SUBAGENT_FALLBACK_MODEL";
 // runner/resource-paths.ts
 import * as fs19 from "node:fs";
 import * as os5 from "node:os";
-import * as path21 from "node:path";
+import * as path22 from "node:path";
 import { fileURLToPath } from "node:url";
 function resolveExtensionArg(value) {
   if (!value) return value;
   if (value.startsWith("npm:") || value.startsWith("git:")) return value;
-  if (value.startsWith("~/")) return path21.join(os5.homedir(), value.slice(2));
-  if (path21.isAbsolute(value)) return value;
-  const resolved = path21.resolve(process.cwd(), value);
+  if (value.startsWith("~/")) return path22.join(os5.homedir(), value.slice(2));
+  if (path22.isAbsolute(value)) return value;
+  const resolved = path22.resolve(process.cwd(), value);
   return fs19.existsSync(resolved) ? resolved : value;
 }
 function resolveInheritedResource(flag, value, startupCwd) {
-  if (path21.isAbsolute(value)) return value;
+  if (path22.isAbsolute(value)) return value;
   if (value.startsWith("file://")) return fileURLToPath(value);
   if (!/^[a-z]:/i.test(value) && (/^[a-z][a-z\d+.-]*:/i.test(value) || value.startsWith("git@"))) return value;
   if (value === "~") return os5.homedir();
   if (value.startsWith("~/") || process.platform === "win32" && value.startsWith("~\\"))
-    return path21.join(os5.homedir(), value.slice(2));
-  if (flag === "--theme" && !/[\\/]/.test(value) && !value.endsWith(".json") && !fs19.existsSync(path21.resolve(startupCwd, value)))
+    return path22.join(os5.homedir(), value.slice(2));
+  if (flag === "--theme" && !/[\\/]/.test(value) && !value.endsWith(".json") && !fs19.existsSync(path22.resolve(startupCwd, value)))
     return value;
-  return path21.resolve(startupCwd, value);
+  return path22.resolve(startupCwd, value);
 }
 
 // runner/arguments.ts
@@ -7647,8 +7730,8 @@ function parseBroadcastSelection(input, available) {
     errors
   };
 }
-function encodeNestedBroadcast(message, path33) {
-  return `${BROADCAST_STEER_PREFIX}${JSON.stringify({ path: path33, message })}`;
+function encodeNestedBroadcast(message, path34) {
+  return `${BROADCAST_STEER_PREFIX}${JSON.stringify({ path: path34, message })}`;
 }
 function decodeNestedBroadcast(text) {
   if (!text.startsWith(BROADCAST_STEER_PREFIX)) return null;
@@ -7774,7 +7857,7 @@ function makeDetailsFactory(projectAgentsDir, delegationMode) {
 // runner/launch.ts
 import { spawn } from "node:child_process";
 import * as fs21 from "node:fs";
-import * as path22 from "node:path";
+import * as path23 from "node:path";
 
 // runner/process-tree.ts
 import { spawnSync } from "node:child_process";
@@ -7849,7 +7932,7 @@ function freezeDescendantPids(rootPid) {
 function getCurrentRuntimeLaunch(argv = process.argv, execPath = process.execPath) {
   const rawEntrypoint = argv[1];
   if (!execPath || !rawEntrypoint || rawEntrypoint.startsWith("-")) return null;
-  const entrypoint = path22.resolve(rawEntrypoint);
+  const entrypoint = path23.resolve(rawEntrypoint);
   try {
     if (!fs21.statSync(entrypoint).isFile()) return null;
   } catch {
@@ -7883,7 +7966,7 @@ function buildChildProcessEnv(extra = {}) {
   const pathEntries = [];
   const add = (value) => {
     if (!value) return;
-    for (const entry of value.split(path22.delimiter)) {
+    for (const entry of value.split(path23.delimiter)) {
       const clean = entry.trim();
       if (!clean) continue;
       const key = process.platform === "win32" ? clean.toLowerCase() : clean;
@@ -7895,23 +7978,23 @@ function buildChildProcessEnv(extra = {}) {
   for (const [key, value] of Object.entries(inherited)) {
     if (key.toLowerCase() === "path") add(value);
   }
-  add(path22.dirname(process.execPath));
-  add(process.argv[1] ? path22.dirname(path22.resolve(process.argv[1])) : void 0);
+  add(path23.dirname(process.execPath));
+  add(process.argv[1] ? path23.dirname(path23.resolve(process.argv[1])) : void 0);
   add(inherited.PNPM_HOME);
   add(inherited.npm_config_prefix);
-  if (inherited.npm_config_prefix) add(path22.join(inherited.npm_config_prefix, "bin"));
+  if (inherited.npm_config_prefix) add(path23.join(inherited.npm_config_prefix, "bin"));
   if (process.platform === "win32") {
-    add(inherited.APPDATA ? path22.join(inherited.APPDATA, "npm") : void 0);
-    add(inherited.LOCALAPPDATA ? path22.join(inherited.LOCALAPPDATA, "pnpm") : void 0);
-    add(inherited.USERPROFILE ? path22.join(inherited.USERPROFILE, "AppData", "Local", "pnpm") : void 0);
+    add(inherited.APPDATA ? path23.join(inherited.APPDATA, "npm") : void 0);
+    add(inherited.LOCALAPPDATA ? path23.join(inherited.LOCALAPPDATA, "pnpm") : void 0);
+    add(inherited.USERPROFILE ? path23.join(inherited.USERPROFILE, "AppData", "Local", "pnpm") : void 0);
     const systemRoot = inherited.SystemRoot ?? inherited.SYSTEMROOT;
-    add(systemRoot ? path22.join(systemRoot, "System32") : void 0);
+    add(systemRoot ? path23.join(systemRoot, "System32") : void 0);
   }
   const env = {};
   for (const [key, value] of Object.entries(inherited)) {
     if (key.toLowerCase() !== "path") env[key] = value;
   }
-  env[process.platform === "win32" ? "Path" : "PATH"] = pathEntries.join(path22.delimiter);
+  env[process.platform === "win32" ? "Path" : "PATH"] = pathEntries.join(path23.delimiter);
   return env;
 }
 function killPidTreeImmediately(pid) {
@@ -7939,7 +8022,7 @@ function stopProcessTree(proc, force) {
     try {
       const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT ?? "C:\\Windows";
       const killer = spawn(
-        path22.join(systemRoot, "System32", "taskkill.exe"),
+        path23.join(systemRoot, "System32", "taskkill.exe"),
         // taskkill has no reliable graceful console-process mode when
         // launched from elevated PowerShell; without /F it often leaves
         // the Node child alive until our five-second escalation timer.
@@ -8139,11 +8222,11 @@ function processRpcEvent(event, result) {
 
 // storage/session-settings.ts
 import * as fs22 from "node:fs";
-import * as path23 from "node:path";
+import * as path24 from "node:path";
 function readOriginalSessionSettings(sessionDir) {
   const settings = {};
   try {
-    const files = fs22.readdirSync(sessionDir).filter((name) => name.endsWith(".jsonl")).map((name) => ({ file: path23.join(sessionDir, name), at: fs22.statSync(path23.join(sessionDir, name)).mtimeMs })).sort((a, b) => b.at - a.at);
+    const files = fs22.readdirSync(sessionDir).filter((name) => name.endsWith(".jsonl")).map((name) => ({ file: path24.join(sessionDir, name), at: fs22.statSync(path24.join(sessionDir, name)).mtimeMs })).sort((a, b) => b.at - a.at);
     if (!files[0]) return settings;
     let started = false;
     for (const line of fs22.readFileSync(files[0].file, "utf8").split("\n")) {
@@ -8196,11 +8279,11 @@ function originalModelSettings(record3) {
 // runner/files.ts
 import * as fs23 from "node:fs";
 import * as os6 from "node:os";
-import * as path24 from "node:path";
+import * as path25 from "node:path";
 function writePromptToTempFile(agentName, prompt) {
-  const tmpDir = fs23.mkdtempSync(path24.join(os6.tmpdir(), "pi-subagent-"));
+  const tmpDir = fs23.mkdtempSync(path25.join(os6.tmpdir(), "pi-subagent-"));
   const safeName = agentName.replace(/[^\w.-]+/g, "_");
-  const filePath = path24.join(tmpDir, `prompt-${safeName}.md`);
+  const filePath = path25.join(tmpDir, `prompt-${safeName}.md`);
   fs23.writeFileSync(filePath, prompt, { encoding: "utf-8", mode: 384 });
   return { dir: tmpDir, filePath };
 }
@@ -8360,7 +8443,7 @@ import * as fs25 from "node:fs";
 
 // broker/root.ts
 import * as fs24 from "node:fs";
-import * as path25 from "node:path";
+import * as path26 from "node:path";
 import { randomBytes, randomUUID as randomUUID8 } from "node:crypto";
 var roots = processRegistry("root-brokers", () => /* @__PURE__ */ new Map());
 function registerBrokerHandle(endpoint, token, handle) {
@@ -8457,7 +8540,7 @@ async function execute(root, spec, controller) {
       onLeadMessage: (message) => {
         const parent = root.store.get(spec.ownerToken);
         if (parent?.status === "running" && parent.pid && root.store.isProcessAlive(parent)) {
-          writeExclusive(path25.join(root.endpoint.directory, "leads", spec.id, `${randomUUID8()}.json`), {
+          writeExclusive(path26.join(root.endpoint.directory, "leads", spec.id, `${randomUUID8()}.json`), {
             ownerPid: parent.pid,
             message
           });
@@ -8503,15 +8586,15 @@ function poll2(root) {
   }
 }
 function createRootBroker(store) {
-  const directory = path25.join(store.directory, "broker");
+  const directory = path26.join(store.directory, "broker");
   const previous = roots.get(directory);
   if (previous && !previous.closed) return previous.endpoint;
   fs24.mkdirSync(directory, { recursive: true, mode: 448 });
   const secret = randomBytes(32).toString("hex");
   const endpoint = { directory, secret };
-  fs24.writeFileSync(path25.join(directory, "secret"), secret, { flag: "wx", mode: 384 });
+  fs24.writeFileSync(path26.join(directory, "secret"), secret, { flag: "wx", mode: 384 });
   const identity2 = processIdentity(process.pid);
-  writeExclusive(path25.join(directory, "manifest.json"), {
+  writeExclusive(path26.join(directory, "manifest.json"), {
     version: 1,
     rootPid: process.pid,
     rootStartTime: identity2.startTime,
@@ -9040,16 +9123,16 @@ async function runAttempt(opts, result, piArgs, prompt, attempt, emitUpdate) {
 }
 
 // runner/single.ts
-import * as path27 from "node:path";
+import * as path28 from "node:path";
 
 // runner/session-target.ts
 import * as fs26 from "node:fs";
-import * as path26 from "node:path";
+import * as path27 from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 function resolveSessionTarget(callerCwd, sessionDir, resumeSession, namedResume = false) {
   const target = {
-    cwd: path26.resolve(callerCwd),
-    sessionDir: sessionDir ? path26.resolve(callerCwd, sessionDir) : void 0,
+    cwd: path27.resolve(callerCwd),
+    sessionDir: sessionDir ? path27.resolve(callerCwd, sessionDir) : void 0,
     sessionFile: null
   };
   if (!resumeSession && !namedResume) return target;
@@ -9073,7 +9156,7 @@ function resolveSessionTarget(callerCwd, sessionDir, resumeSession, namedResume 
   if (header.cwd !== void 0 && typeof header.cwd !== "string")
     throw new Error(`Cannot resume subagent: invalid saved working directory in ${target.sessionFile}.`);
   if (typeof header.cwd === "string" && header.cwd) {
-    if (!path26.isAbsolute(header.cwd))
+    if (!path27.isAbsolute(header.cwd))
       throw new Error(`Cannot resume subagent: saved working directory must be absolute in ${target.sessionFile}.`);
     target.cwd = SessionManager.inMemory(header.cwd).getCwd();
   }
@@ -9180,7 +9263,7 @@ async function runAgentSubprocess(opts) {
       return result;
     }
     const target = resolveSessionTarget(opts.cwd, sessionDir, shouldContinueSession, !!opts.resumeSettings);
-    const projectTrusted = target.cwd === path27.resolve(opts.cwd) && opts.projectTrusted === true;
+    const projectTrusted = target.cwd === path28.resolve(opts.cwd) && opts.projectTrusted === true;
     let childOpts = { ...opts, cwd: target.cwd, sessionDir: target.sessionDir, projectTrusted };
     result.sessionDir = target.sessionDir;
     const extensionArgs = await resolveChildExtensionArgs(target.cwd, projectTrusted, true, opts.settings);
@@ -9891,7 +9974,7 @@ async function executeParallelSubprocess(tasks, agents, defaultCwd, parentDepth,
 }
 
 // extension/scheduler.ts
-import * as path28 from "node:path";
+import * as path29 from "node:path";
 import { randomUUID as randomUUID9 } from "node:crypto";
 var schedulers = processRegistry("schedulers", () => /* @__PURE__ */ new WeakMap());
 function schedulerFor(state) {
@@ -9909,8 +9992,8 @@ function schedulerFor(state) {
   let scheduler = schedulers.get(state);
   if (!scheduler) {
     const store = inherited ? openTreeConcurrencyStore(inheritedDirectory) : createTreeConcurrencyStore({
-      directory: path28.join(
-        state.currentSubagentSessionRoot || path28.resolve("tmp", "pi-subagent-sessions"),
+      directory: path29.join(
+        state.currentSubagentSessionRoot || path29.resolve("tmp", "pi-subagent-sessions"),
         ".concurrency",
         encodeURIComponent(state.currentSessionId),
         `${state.lifecycleGeneration}-${randomUUID9()}`
@@ -10505,7 +10588,7 @@ function configuredMessagePrompt(state) {
 }
 
 // extension/launch-budgets.ts
-import * as path29 from "node:path";
+import * as path30 from "node:path";
 function sameBudgetTask(a, b) {
   return a.agent === b.agent && a.task === b.task && a.max_subagents_allowed === b.max_subagents_allowed;
 }
@@ -10525,7 +10608,7 @@ function launchBudgets(state, toolCallId, taskCount, runnable, plan, sessionDirF
   for (const { index } of runnable) budgets[index] = plan.details?.results[index]?.budget;
   const missing = runnable.filter(({ index }) => !budgets[index]);
   if (!missing.length) return budgets;
-  const zeroAllowance = (index) => createBudget(path29.join(sessionDirFor(index), "legacy-budget"), 0);
+  const zeroAllowance = (index) => createBudget(path30.join(sessionDirFor(index), "legacy-budget"), 0);
   if (plan.tasks.every((task) => getTaskBranchSize(task) === void 0)) {
     for (const { index } of missing) budgets[index] = zeroAllowance(index);
     return budgets;
@@ -10556,11 +10639,11 @@ function launchBudgets(state, toolCallId, taskCount, runnable, plan, sessionDirF
 // extension/task-cwd.ts
 import * as fs27 from "node:fs";
 import * as os7 from "node:os";
-import * as path30 from "node:path";
+import * as path31 from "node:path";
 function resolveTaskCwd(baseCwd, requested, index) {
   if (requested === void 0) return void 0;
-  const expanded = requested === "~" ? os7.homedir() : requested.startsWith("~/") ? path30.join(os7.homedir(), requested.slice(2)) : requested;
-  const resolved = path30.resolve(baseCwd, expanded);
+  const expanded = requested === "~" ? os7.homedir() : requested.startsWith("~/") ? path31.join(os7.homedir(), requested.slice(2)) : requested;
+  const resolved = path31.resolve(baseCwd, expanded);
   let isDirectory2 = false;
   try {
     isDirectory2 = fs27.statSync(resolved).isDirectory();
@@ -10568,7 +10651,7 @@ function resolveTaskCwd(baseCwd, requested, index) {
   }
   if (!isDirectory2)
     throw new SubagentBudgetError(`tasks[${index}].cwd is not a directory: ${resolved}. No slots were reserved.`);
-  return resolved === path30.resolve(baseCwd) ? void 0 : resolved;
+  return resolved === path31.resolve(baseCwd) ? void 0 : resolved;
 }
 
 // extension/launch-tool.ts
@@ -10842,7 +10925,7 @@ ${err.stack}` : "";
 
 // extension/message-tool.ts
 import * as fs28 from "node:fs";
-import * as path31 from "node:path";
+import * as path32 from "node:path";
 import { Text as Text2 } from "@earendil-works/pi-tui";
 
 // ui/detail-budget.ts
@@ -12043,15 +12126,15 @@ function getActivitySnapshot(state, now = Date.now()) {
     return previous.entries;
   const firstSeen = /* @__PURE__ */ new Map();
   const entries = /* @__PURE__ */ new Map();
-  const add = (path33, topLevelId, startedAt, idle = false) => {
-    const name = path33.at(-1) || "worker";
+  const add = (path34, topLevelId, startedAt, idle = false) => {
+    const name = path34.at(-1) || "worker";
     const key = name;
     const start = startedAt ?? (previous?.generation === state.lifecycleGeneration ? previous.firstSeen.get(key) : void 0) ?? now;
     firstSeen.set(key, start);
     entries.set(key, {
       name,
-      path: path33,
-      depth: path33.length - 1,
+      path: path34,
+      depth: path34.length - 1,
       topLevelId,
       startedAt: start,
       status: idle ? "idle" : "running"
@@ -12063,9 +12146,9 @@ function getActivitySnapshot(state, now = Date.now()) {
   const brokerNames = new Set(broker.map((worker) => worker.name));
   for (const target of targets) {
     if (!state.activeSubagents.has(target.topLevelId) || target.restPath.length === 0) continue;
-    const path33 = target.display.split(" > ");
-    if (endpoint && !brokerNames.has(path33.at(-1))) continue;
-    add(path33, target.topLevelId, target.startedAt, target.idle);
+    const path34 = target.display.split(" > ");
+    if (endpoint && !brokerNames.has(path34.at(-1))) continue;
+    add(path34, target.topLevelId, target.startedAt, target.idle);
   }
   for (const [id, active] of state.activeSubagents) {
     const target = roots2.get(id);
@@ -12080,9 +12163,9 @@ function getActivitySnapshot(state, now = Date.now()) {
     [...entries.values()].filter((entry) => entry.depth === 0).map((entry) => [entry.name, entry.topLevelId])
   );
   for (const worker of broker) {
-    const path33 = worker.path.length ? worker.path : [worker.name];
-    const id = topLevelIds.get(path33[0]) ?? entries.get(worker.name)?.topLevelId ?? -1;
-    add(path33, id, worker.startedAt, worker.idle);
+    const path34 = worker.path.length ? worker.path : [worker.name];
+    const id = topLevelIds.get(path34[0]) ?? entries.get(worker.name)?.topLevelId ?? -1;
+    add(path34, id, worker.startedAt, worker.idle);
   }
   const sorted = [...entries.values()].sort(
     (a, b) => a.depth - b.depth || a.topLevelId - b.topLevelId || a.name.localeCompare(b.name)
@@ -12121,9 +12204,9 @@ function readCurrentRegistry(state) {
     const file = state.currentNamesFile;
     const generation = state.lifecycleGeneration;
     const signature2 = fileSignature(file);
-    const cached = registryCache.get(state);
-    if (cached?.file === file && cached.generation === generation && cached.signature === signature2) {
-      return cached.registry;
+    const cached2 = registryCache.get(state);
+    if (cached2?.file === file && cached2.generation === generation && cached2.signature === signature2) {
+      return cached2.registry;
     }
     const registry = readNamesRegistry(file);
     registryCache.set(state, { file, generation, signature: signature2, registry });
@@ -12215,8 +12298,8 @@ function registerSubagentExpandCommand(state) {
             files.map((file) => [file, fileSignature(file)])
           ]);
           const key = selected.name.toLowerCase();
-          const cached = detailCache.get(key);
-          let detail2 = cached?.signature === signature2 ? cached.detail : void 0;
+          const cached2 = detailCache.get(key);
+          let detail2 = cached2?.signature === signature2 ? cached2.detail : void 0;
           detail2 ??= buildSubagentDetail(selected, { sessionDir });
           detailCache.delete(key);
           detailCache.set(key, { signature: signature2, detail: detail2 });
@@ -12627,7 +12710,7 @@ function registerMessageAgentTool(state) {
         if ("error" in marker) throw new Error(marker.error);
         marked = true;
         checkCurrent();
-        const budget = resolution.record.budget ?? createBudget(path31.join(resolution.record.sessionDir, "legacy-budget"), 0);
+        const budget = resolution.record.budget ?? createBudget(path32.join(resolution.record.sessionDir, "legacy-budget"), 0);
         overrideBudget(budget);
         const settings = originalModelSettings(resolution.record);
         await updateNameRecord(namesFile, name, { lastResumePrompt: message, ...settings });
@@ -13957,7 +14040,7 @@ function adoptReloadHandoff(state, reason, sessionId) {
 }
 
 // extension/session-start.ts
-import * as path32 from "node:path";
+import * as path33 from "node:path";
 
 // extension/resume-offer.ts
 async function maybeOfferSubagentResume(state, ctx) {
@@ -14075,7 +14158,7 @@ function registerSessionLifecycle(state) {
     try {
       const persisted = findPersistedBudget(ctx.sessionManager.getEntries?.() ?? []);
       const inherited = process.env[SUBAGENT_BUDGET_DIR_ENV];
-      if (!persisted && inherited && !path32.isAbsolute(inherited)) {
+      if (!persisted && inherited && !path33.isAbsolute(inherited)) {
         throw new SubagentBudgetError(
           `Invalid ${SUBAGENT_BUDGET_DIR_ENV}: expected an absolute branch-ledger path. New launches are blocked.`
         );

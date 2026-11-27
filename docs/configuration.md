@@ -83,13 +83,13 @@ For each setting, an explicitly set environment variable wins over JSON, then th
 | `runner.startupRetries` | `PI_SUBAGENT_STARTUP_RETRIES` | `2` |
 | `runner.command` | `PI_SUBAGENT_PI_COMMAND` | Current runtime |
 | `runner.argsPrefix` | `PI_SUBAGENT_PI_ARGS_PREFIX` | Current entrypoint |
-| `messaging.directory` | `PI_SUBAGENT_AGENTS_DIR` | `<os temp dir>/pi-subagent-agents-<user>` |
+| `messaging.directory` | `PI_SUBAGENT_AGENTS_DIR` | `<temp dir>/pi-subagent-agents-<user>`; WSL uses the Windows temp dir |
 
 JSON switches require booleans; counts and timeouts require non-negative safe integers. `agents.confirmProject` accepts `true`, `false`, `"ask"`, `"never"`, or `"session"`. `models.fallback` and `runner.command` accept non-empty strings. `extension.exclude` and `runner.argsPrefix` accept arrays of strings. Invalid settings warn and are ignored, except an invalid `limits.total` blocks new launches.
 
 `extension.exclude` entries follow the matching rules in the README. JSON arrays preserve commas inside paths. Setting either environment alias replaces the JSON list; when both aliases are set, their CSV lists combine. Either disabling alias set to `1` or `true` disables the extension, regardless of JSON.
 
-`messaging.directory` holds the machine-wide registry of main-agent names, status and inboxes. Every Pi process that should see the others must use the same directory. The extension refuses a directory owned by another user or reached through a symlink, and makes its own directory private, because messages become prompts. Keep it on local storage: liveness checks use process IDs, so a directory shared between machines or between WSL and Windows would mix unrelated processes.
+`messaging.directory` holds the machine-wide registry of main-agent names, status and inboxes. Every Pi process that should see the others must use the same directory. The extension refuses a directory owned by another user or reached through a symlink, and makes its own directory private, because messages become prompts. Keep it on local storage. Within one OS environment, liveness is checked by process ID. WSL distributions and Windows share the Windows temp directory by default (found through WSL interop) and see each other through a heartbeat every 20 seconds: such an agent is listed while its heartbeat is under 90 seconds old, and its name stays reserved for an hour of silence in case it is asleep. A directory shared between different machines is not supported.
 
 `runner.command`, `runner.argsPrefix` and `messaging.directory` are personal-only settings. Project files cannot change the executable or its startup arguments, even in trusted projects. The prefix applies only with an explicit command. For example, a personal file can contain `"runner": { "command": "node", "argsPrefix": ["/absolute/path/to/pi.js"] }`.
 
@@ -246,7 +246,7 @@ Cycle-blocked tasks fail individually; legal siblings still run. A nested tool e
 | `PI_SUBAGENT_STARTUP_RETRIES` | `2` | Fresh retries after startup timeout |
 | `PI_SUBAGENT_PI_COMMAND` | Current runtime | Explicit launch command for embedded hosts |
 | `PI_SUBAGENT_PI_ARGS_PREFIX` | Current entrypoint | JSON argument array for the explicit command |
-| `PI_SUBAGENT_AGENTS_DIR` | `<os temp dir>/pi-subagent-agents-<user>` | Machine-wide main-agent registry and inboxes |
+| `PI_SUBAGENT_AGENTS_DIR` | `<temp dir>/pi-subagent-agents-<user>`; WSL uses the Windows temp dir | Machine-wide main-agent registry and inboxes |
 
 Once a worker has started its first turn, it is never killed for being quiet. Tools, rate-limit waits and the agent itself may run indefinitely; provider stalls are bounded inside Pi by its HTTP/WebSocket idle timeouts and retries. Use `stop_subagent` to end a worker you no longer need. Startup timeout and cancellation terminate the process tree and bound cleanup even if the OS never reports closure. The former `runner.idleTimeoutMs` / `PI_SUBAGENT_IDLE_TIMEOUT` setting was removed and is ignored.
 

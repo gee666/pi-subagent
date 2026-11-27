@@ -3,6 +3,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   agentsDirectory,
   claimMainAgentName,
+  HEARTBEAT_MS,
   releaseMainAgent,
   takeExternalMessages,
   updateMainAgent,
@@ -49,6 +50,13 @@ function poll(state: ExtensionState, generation: number): void {
   const main = state.mainAgent;
   if (!main || !state.sessionActive || generation !== state.lifecycleGeneration) return;
   try {
+    if (Date.now() - main.record.updatedAt >= HEARTBEAT_MS && !updateMainAgent(main.dir, main.record)) {
+      // Another environment pruned our record during a long sleep and the name was taken. Claim again.
+      const ctx = state.latestSessionCtx;
+      stopMainAgent(state);
+      if (ctx) void syncMainAgent(state, ctx);
+      return;
+    }
     for (const message of takeExternalMessages(main.dir, main.record))
       notifyLead(state, formatExternalMessage(message), generation);
   } catch (error) {

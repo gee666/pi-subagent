@@ -158,7 +158,7 @@ Main agents can find each other with `discover_external_agents`, which returns a
 
 `message_agent` also accepts these names. Running recipients are steered; idle recipients wake up and start a turn. The message arrives with the sender's name and directory, so the recipient can reply with `message_agent`. Use it to coordinate shared resources such as ports, databases or files. Names of your own subagents take precedence, and `max_subagents_allowed` cannot be used with an external recipient. Subagents can neither discover nor message external agents, and external agents cannot address another agent's subagents.
 
-Messages travel through per-user files under `messaging.directory` ([configuration](docs/configuration.md#settings-files)). A sender waits up to three seconds for pickup and otherwise reports the message as queued. A message that reaches a name after its holder switched sessions is reported as not delivered. Disabling the extension releases the name.
+Agents in WSL and on Windows see each other. Messages travel through per-user files under `messaging.directory` ([configuration](docs/configuration.md#settings-files)). A sender waits up to three seconds for pickup and otherwise reports the message as queued. A message that reaches a name after its holder switched sessions is reported as not delivered. Disabling the extension releases the name.
 
 ## Agent definitions
 

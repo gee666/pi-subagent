@@ -34,7 +34,7 @@ Main agents register in a machine-wide file directory (`storage/agent-directory.
 `agent_start`/`agent_end` for running/idle status; external messages are delivered with `sendMessage` steering.
 
 ## Weak points
-External-agent liveness relies on local PIDs (plus process start times on Linux); a directory shared across machines breaks it.
+External-agent liveness relies on local PIDs (plus Linux start times) within one OS environment and on heartbeats between WSL and Windows, which meet in the Windows temp dir via `cmd.exe`/`wslpath` interop.
 Settlement versus queued steering can cause premature exit, lost completions, or duplicate continuation.
 Broker persistence, process identity, FIFO admission, parking, cancellation, and PID cleanup must agree.
 Saved branch selection, custom-message formats, owner tokens, and budget ledgers govern safe recovery.
