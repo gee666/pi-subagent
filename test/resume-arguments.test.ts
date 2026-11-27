@@ -110,7 +110,7 @@ test("registered messaging validates arguments before side effects and retains s
       { ...item, message: "omitted allowance" },
     ]) {
       const snapshot = structuredClone(args);
-      const result = await host.callAndWait("message_subagent", "valid", args, ctx);
+      const result = await host.callAndWait("message_agent", "valid", args, ctx);
       assert.equal(result.isError, false, JSON.stringify(result.content));
       assert.equal(result.details.results.length, 1);
       assert.equal(result.details.results[0].name, args.name);
@@ -136,7 +136,7 @@ test("registered messaging validates arguments before side effects and retains s
       const beforeNames = fs.readFileSync(namesFile, "utf8");
       const beforeCalls = calls().length;
       for (const args of [invalid, { resumes: invalid }, { resumes: [item, invalid] }, [item, invalid]]) {
-        await assert.rejects(host.call("message_subagent", "invalid", args, ctx), (error: Error) => {
+        await assert.rejects(host.call("message_agent", "invalid", args, ctx), (error: Error) => {
           assert.match(error.message, /Invalid tool arguments/);
           assert.notEqual(error.message, "Assert");
           return true;
@@ -146,7 +146,7 @@ test("registered messaging validates arguments before side effects and retains s
       assert.equal(fs.readFileSync(namesFile, "utf8"), beforeNames, "invalid calls must not change names or markers");
       assert.equal(readBudget(parentBudget).remaining, before);
     }
-    const zero = await host.callAndWait("message_subagent", "zero", { ...item, max_subagents_allowed: 0 }, ctx);
+    const zero = await host.callAndWait("message_agent", "zero", { ...item, max_subagents_allowed: 0 }, ctx);
     assert.equal(zero.isError, false, JSON.stringify(zero.content));
     assert.equal(readBudget(budgets[0]).limit, 0, "explicit zero remains an override");
     assert.equal(calls().length, 4, "three follow-ups and an explicit zero override must execute");

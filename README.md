@@ -6,7 +6,7 @@ Launches return immediately. Completion and worker messages arrive as steering t
 
 Requires Pi 1.4.0 or newer, using the `@earendil-works` SDK packages. Only the latest npm Pi release is tested.
 
-Tested against Pi 1.6.1 on Linux.
+Tested against Pi 1.7.0 on Linux.
 
 ## Install
 
@@ -81,9 +81,9 @@ Call `subagents` with one or more tasks, up to 20 by default. It returns immedia
 
 Every task requires task text and a descendant allowance. The `agent` argument exists only when user-created agent definitions are available. The `intelligence` argument exists only when two or more enabled presets are configured. These choices are independent; with neither, task items contain only `task` and `max_subagents_allowed`. Use `0` for a worker that will not delegate, or `1` to let it launch one subagent. The caller reserves one slot for the worker plus its descendant allowance.
 
-Workers with zero descendant allowance receive no delegation tools or added delegation guidance. They still have `message_lead_agent` to contact the lead. Raising `max_subagents_allowed` through `message_subagent` restores delegation tools, subject to the depth limit. Workers that spent a positive allowance keep their tools so they can message existing children.
+Workers with zero descendant allowance receive no delegation tools or added delegation guidance. They still have `message_lead_agent` to contact the lead. Raising `max_subagents_allowed` through `message_agent` restores delegation tools, subject to the depth limit. Workers that spent a positive allowance keep their tools so they can message existing children.
 
-Workers always receive durable human names when delegation is enabled. `message_subagent` is available whenever delegation is enabled, independently of automatic recovery settings. Call `message_subagent(name, message, max_subagents_allowed?)` to contact one of your own direct children:
+Workers always receive durable human names when delegation is enabled. `message_agent` is available whenever delegation is enabled, independently of automatic recovery settings. Call `message_agent(name, message, max_subagents_allowed?)` to contact one of your own direct children:
 
 ```json
 { "name": "John", "message": "Now update the tests." }
@@ -99,7 +99,13 @@ Each recipient receives only the message text, not the recipient list. Duplicate
 
 A message steers a running worker or resumes an idle worker with its saved context. It does not wait for the worker to finish. `agent` selects a definition at launch; `name` identifies an existing worker. Messaging or resuming a named worker consumes no new budget slot. Resuming an idle worker still needs concurrency capacity. An optional budget increase can reserve additional descendant slots. See [sessions and budgets](docs/sessions.md) for cap overrides, ownership, and crash recovery.
 
-Both `message_subagent` and `stop_subagent` accept only the caller's own direct children. The saved owner identity and backend parent token must match. The root cannot address grandchildren, siblings, or another owner's saved workers. Ask the worker's parent instead. Use `stop_subagent` with a direct child's `name` or array of names to stop each named child's entire subtree, including queued descendants and resumes. Stopping queued work prevents it from starting; stopping live workers releases concurrency capacity. Neither refunds reserved budget.
+Both `message_agent` and `stop_subagent` accept only the caller's own direct children. The saved owner identity and backend parent token must match. The root cannot address grandchildren, siblings, or another owner's saved workers. Ask the worker's parent instead. Use `stop_subagent` with a direct child's `name` or array of names to stop each named child's entire subtree, including queued descendants and resumes. Stopping queued work prevents it from starting; stopping live workers releases concurrency capacity. Neither refunds reserved budget.
+
+Main agents can pass an optional `cwd` on any task to run that worker in another directory, absolute or relative to their own, such as a sibling repository. Subagents always launch in their own directory. Project trust is never carried over to a different directory, and resumes continue in the directory recorded in the worker's session.
+
+```json
+{ "tasks": [{ "task": "Update the client for the new API", "cwd": "../client", "max_subagents_allowed": 0 }] }
+```
 
 Waiting parents park instead of deadlocking or exceeding the cap. Their processes exit after saving context; the root broker retains child process descriptors and queued work. Parent wakes have lower priority than queued children, but spare capacity can wake a parent before all its children finish. Manual messages to a parked parent fail, and `message_lead_agent` fails while its immediate parent is parked. Wait for the parent to resume. The root can change the shared cap for this session with `/subagent:max-concurency`.
 
@@ -111,7 +117,7 @@ A child calls `message_lead_agent(message)` to send nonblocking steering to its 
 
 Subagent notifications use Pi's theme-aware custom-message box, distinct from human user messages. Completion and idle reports use the same message styling.
 
-The child continues without waiting for a reply. The steering wakes an idle lead; the lead can reply with `message_subagent`. Worker completion uses the same lead-steering delivery path, so no polling or blocking wait tool is needed.
+The child continues without waiting for a reply. The steering wakes an idle lead; the lead can reply with `message_agent`. Worker completion uses the same lead-steering delivery path, so no polling or blocking wait tool is needed.
 
 Delegate only when parallel work or context isolation saves enough effort to cover worker startup and coordination. Pass existing findings with the task so workers do not repeat your research.
 
@@ -138,7 +144,21 @@ Opening a saved session may offer to recover interrupted workers, but always ask
 
 ### Reloading Pi
 
-`/reload` and `ctx.reload()` keep running, queued, and parked workers. The reloaded extension instance takes them over: completions and lead messages raised during the reload are delivered afterwards, and `stop_subagent`, `message_subagent`, Escape, the activity line, and the shared concurrency cap keep working. Running worker processes keep their old code; a worker's next resume starts with the reloaded code. If the reloaded instance cannot take over, for example after an incompatible upgrade, a different session, or no reloaded session within 60 seconds, the old work stops as on quit.
+`/reload` and `ctx.reload()` keep running, queued, and parked workers. The reloaded extension instance takes them over: completions and lead messages raised during the reload are delivered afterwards, and `stop_subagent`, `message_agent`, Escape, the activity line, and the shared concurrency cap keep working. Running worker processes keep their old code; a worker's next resume starts with the reloaded code. If the reloaded instance cannot take over, for example after an incompatible upgrade, a different session, or no reloaded session within 60 seconds, the old work stops as on quit.
+
+## External agents
+
+Each main agent (a Pi session you started, not a subagent) holds a name that is unique among live agents on the machine. The name is shown in the status line, given to the model, and saved with the session, so resuming the session reclaims it unless another live agent took it meanwhile.
+
+Main agents can find each other with `discover_external_agents`, which returns a paginated list of other live main agents with their names, working directories and `running` or `idle` status. An optional `query` filters by name or directory:
+
+```json
+{ "query": "client", "page": 1, "page_size": 20 }
+```
+
+`message_agent` also accepts these names. Running recipients are steered; idle recipients wake up and start a turn. The message arrives with the sender's name and directory, so the recipient can reply with `message_agent`. Use it to coordinate shared resources such as ports, databases or files. Names of your own subagents take precedence, and `max_subagents_allowed` cannot be used with an external recipient. Subagents can neither discover nor message external agents, and external agents cannot address another agent's subagents.
+
+Messages travel through per-user files under `messaging.directory` ([configuration](docs/configuration.md#settings-files)). A sender waits up to three seconds for pickup and otherwise reports the message as queued. Disabling the extension releases the name.
 
 ## Agent definitions
 
@@ -171,7 +191,7 @@ A live single line above the editor shows `Running N: Name elapsed · Name elaps
 
 `/subagent:expand <name>` opens a saved worker transcript. Its top section shows the current descendant-slot budget: allowed, used/reserved, and remaining. Used slots include allowances reserved for children and their descendants, not just currently running processes. Missing legacy budgets show as unknown. With no name, it opens a searchable picker. Running workers come first in depth order, with top-level workers before nested workers. Live idle parents waiting for children come next; completed or stopped history comes last. Name completion is fuzzy. Each task or resumed turn shows its actual provider/model and thinking level from the worker's session, not the parent's settings. Selected presets also appear as an intelligence label, kept separately for each run. Missing historical model/thinking metadata appears as `unknown`.
 
-[Model presets](docs/configuration.md#caller-selected-intelligence) show labels such as `Nicolas (Junior/code-writer)` in regular tool results. One enabled preset applies automatically to new launches without exposing an `intelligence` argument. Two or more require an explicit `intelligence` choice on every launch item. Omitted or `null` choices reject the whole launch batch before any worker starts. Zero or disabled presets keep the existing launch defaults and show no intelligence label. Without an agent type, labels show `Nicolas (Junior)`; without either qualifier, they show just `Nicolas`. `message_subagent` does not accept `intelligence`; workers retain the original effective model, thinking, and label, even after configuration or parent settings change.
+[Model presets](docs/configuration.md#caller-selected-intelligence) show labels such as `Nicolas (Junior/code-writer)` in regular tool results. One enabled preset applies automatically to new launches without exposing an `intelligence` argument. Two or more require an explicit `intelligence` choice on every launch item. Omitted or `null` choices reject the whole launch batch before any worker starts. Zero or disabled presets keep the existing launch defaults and show no intelligence label. Without an agent type, labels show `Nicolas (Junior)`; without either qualifier, they show just `Nicolas`. `message_agent` does not accept `intelligence`; workers retain the original effective model, thinking, and label, even after configuration or parent settings change.
 
 | Key | Action |
 | --- | --- |

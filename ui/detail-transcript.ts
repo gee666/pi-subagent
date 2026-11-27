@@ -40,6 +40,7 @@ export function describeToolArgs(toolName: string, rawArgs: unknown): string {
     return text.length > n ? `${text.slice(0, n)}…` : text;
   };
   switch (toolName) {
+    case "message_agent":
     case "message_subagent":
       return `${clip(Array.isArray(args.name) ? args.name.filter((name) => typeof name === "string").join(", ") : args.name, 40)}: ${clip(args.message, 120)}`;
     case "message_lead_agent":

@@ -19,9 +19,9 @@ import { AGENT_NAMES } from "../agent-names.js";
 const fixture = namesFixture();
 
 describe("agent name pool", () => {
-  it("contains exactly 1000 case-insensitively unique given names", () => {
-    assert.equal(AGENT_NAMES.length, 1000);
-    assert.equal(new Set(AGENT_NAMES.map((name) => name.toLowerCase())).size, 1000);
+  it("contains exactly 2000 case-insensitively unique given names", () => {
+    assert.equal(AGENT_NAMES.length, 2000);
+    assert.equal(new Set(AGENT_NAMES.map((name) => name.toLowerCase())).size, 2000);
   });
 
   it("includes requested culturally diverse examples", () => {

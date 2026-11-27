@@ -238,7 +238,7 @@ export function renderActivityLines(detail: SubagentDetail, width: number, theme
   const activity = getActivityBlock(detail);
   const tools = getTurnTools(activity);
   const isMessageTool = (event: TurnToolEvent) =>
-    event.type === "tool" && (event.name === "message_subagent" || event.name === "message_lead_agent");
+    event.type === "tool" && ["message_agent", "message_subagent", "message_lead_agent"].includes(event.name);
   const messageCount =
     detail.blocks.length +
     activity.events.filter((event) => event.type === "message" || (event.type === "tool" && isMessageTool(event)))
@@ -309,7 +309,7 @@ export function renderActivityLines(detail: SubagentDetail, width: number, theme
         if (event.type === "message") compactMessage(event.label, event.text, event.at, event.isError);
         else
           compactMessage(
-            event.name === "message_subagent" ? "TO AGENT" : "TO LEAD",
+            event.name === "message_lead_agent" ? "TO LEAD" : "TO AGENT",
             event.preview,
             undefined,
             event.isError,

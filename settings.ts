@@ -19,6 +19,7 @@ export const SETTING_DEFINITIONS = [
   ["runner", "startupRetries", "PI_SUBAGENT_STARTUP_RETRIES", "integer"],
   ["runner", "command", "PI_SUBAGENT_PI_COMMAND", "string"],
   ["runner", "argsPrefix", "PI_SUBAGENT_PI_ARGS_PREFIX", "list"],
+  ["messaging", "directory", "PI_SUBAGENT_AGENTS_DIR", "string"],
 ] as const satisfies ReadonlyArray<readonly [string, string, string, SettingType]>;
 
 export type SettingEnv = (typeof SETTING_DEFINITIONS)[number][2];
@@ -51,7 +52,10 @@ function encode(value: unknown, type: SettingType): string | undefined {
   return undefined;
 }
 
-/** Executable runner overrides are personal-only, even when the SDK reports project trust. */
+/** Executable overrides and the machine-wide agent directory ignore project files. */
+const PERSONAL_ONLY = new Set(["runner.command", "runner.argsPrefix", "messaging.directory"]);
+
+/** Personal-only settings apply even when the SDK reports project trust. */
 export function readSettings(config: Record<string, unknown>, file: string, personal = true): SubagentSettings {
   const settings: SubagentSettings = {};
   for (const group of new Set(SETTING_DEFINITIONS.map(([group]) => group))) {
@@ -61,8 +65,8 @@ export function readSettings(config: Record<string, unknown>, file: string, pers
   for (const [group, key, env, type] of SETTING_DEFINITIONS) {
     const section = config[group];
     if (!record(section) || !Object.hasOwn(section, key)) continue;
-    if (!personal && group === "runner" && (key === "command" || key === "argsPrefix")) {
-      console.warn(`[pi-subagent] Ignoring project runner.${key} in "${file}". This setting is personal-only.`);
+    if (!personal && PERSONAL_ONLY.has(`${group}.${key}`)) {
+      console.warn(`[pi-subagent] Ignoring project ${group}.${key} in "${file}". This setting is personal-only.`);
       continue;
     }
     const value = encode(section[key], type);

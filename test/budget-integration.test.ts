@@ -143,7 +143,7 @@ describe("budget tool integration", () => {
   test("resume guidance does not impose follow-up size or cost restrictions", async () => {
     await withSetup(async (dir) => {
       const root = await harness(dir, "root");
-      const description = root.tool("message_subagent").description;
+      const description = root.tool("message_agent").description;
       assert.match(description, /saved context and original model settings/);
       for (const text of [description, await root.prompt()]) {
         assert.doesNotMatch(
@@ -177,8 +177,10 @@ describe("budget tool integration", () => {
   test("requires an allowance and rejects an oversized batch before starting or naming workers", async () => {
     await withSetup(async (dir, log) => {
       const h = await harness(dir, "root");
-      assert.equal(h.tool("subagents").parameters, SubagentParams);
-      const schema = SubagentParams.properties.tasks.items;
+      // Main agents get the shared task fields plus an optional worker cwd.
+      const schema = JSON.parse(JSON.stringify(h.tool("subagents").parameters)).properties.tasks.items;
+      const shared = Object.keys(SubagentParams.properties.tasks.items.properties);
+      assert.deepEqual(Object.keys(schema.properties).sort(), [...shared, "cwd"].sort());
       assert.ok(schema.required.includes("max_subagents_allowed"));
       assert.equal(schema.properties.max_subagents_allowed.minimum, 0);
       assert.equal(schema.properties.max_subagents_allowed.maximum, Number.MAX_SAFE_INTEGER - 1);
@@ -249,7 +251,7 @@ describe("budget tool integration", () => {
       assert.equal(readBudget(rootBudget).remaining, 0);
       process.env.PI_SUBAGENT_DEPTH = "0";
 
-      const resumed = await root.call("message_subagent", "resume", {
+      const resumed = await root.call("message_agent", "resume", {
         name: a.name,
         message: "continue",
       });
@@ -261,7 +263,7 @@ describe("budget tool integration", () => {
 
       // A branch cannot resume a sibling owned by the root.
       const beforeForeign = calls(log).length;
-      const foreign = await branch.call("message_subagent", "fork", {
+      const foreign = await branch.call("message_agent", "fork", {
         name: b.name,
         message: "follow up",
       });
@@ -287,7 +289,7 @@ describe("budget tool integration", () => {
       assert.ok(worker.budget && worker.name);
       const parentBudget = persistedBudget(root.entries);
       const resume = (id: string, max_subagents_allowed?: number) =>
-        root.call("message_subagent", id, {
+        root.call("message_agent", id, {
           name: worker.name,
           message: "continue",
           ...(max_subagents_allowed === undefined ? {} : { max_subagents_allowed }),
@@ -320,7 +322,7 @@ describe("budget tool integration", () => {
       assert.equal(calls(log).length, before);
       assert.equal(Object.keys(readNamesRegistry(path.join(dir, "names.json")).agents).length, 1);
       const reloaded = await harness(dir, "reloaded", undefined, [...root.entries]);
-      const continued = await reloaded.call("message_subagent", "after-reload", {
+      const continued = await reloaded.call("message_agent", "after-reload", {
         name: worker.name,
         message: "continue",
       });
@@ -333,7 +335,7 @@ describe("budget tool integration", () => {
     await withSetup(async (dir, log) => {
       process.env.PI_SUBAGENT_MAX_TOTAL_AGENTS = "1";
       const h = await harness(dir, "root");
-      assert.ok(h.tools.has("message_subagent"));
+      assert.ok(h.tools.has("message_agent"));
       const result = await h.call("subagents", "one", { tasks: [task(0)] });
       assert.notEqual(result.isError, true, JSON.stringify(result.content));
       assert.ok(result.details.results[0].budget);

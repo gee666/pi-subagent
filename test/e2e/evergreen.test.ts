@@ -125,12 +125,12 @@ test(
       const second = await runPi(
         [
           ...args,
-          `Use message_subagent exactly once to ask ${worker.name}: "What exact contents did you read from secret.txt in your previous task? Reply from memory; the file is gone." Do not launch a new worker. End your turn to await completion steering, then report its answer verbatim.`,
+          `Use message_agent exactly once to ask ${worker.name}: "What exact contents did you read from secret.txt in your previous task? Reply from memory; the file is gone." Do not launch a new worker. End your turn to await completion steering, then report its answer verbatim.`,
         ],
         root,
         env,
       );
-      toolResult(second, "message_subagent");
+      toolResult(second, "message_agent");
       assert.ok(!second.some((event) => event.type === "tool_execution_start" && event.toolName === "subagents"));
       completion(second, secret);
       const workerSessions = fs

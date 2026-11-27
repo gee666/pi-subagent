@@ -9,6 +9,7 @@ import { registerMessageSubagentCommand } from "./extension/message-command.js";
 import { registerPromptHook } from "./extension/prompt-hook.js";
 import { registerResumeProvider } from "./extension/provider.js";
 import { registerSessionLifecycle } from "./extension/session-start.js";
+import { registerExternalAgents } from "./extension/external-agents.js";
 import { createExtensionState } from "./extension/state.js";
 import { claimReloadHandoff } from "./extension/reload-handoff.js";
 import { registerTools } from "./extension/tool-registration.js";
@@ -33,6 +34,7 @@ export default function (pi: ExtensionAPI): void {
   const state = claimReloadHandoff(pi) ?? createExtensionState(pi);
   registerResumeProvider(state);
   registerSessionLifecycle(state);
+  registerExternalAgents(state);
   registerSessionEvents(state);
   registerSubagentInterrupt(state);
   registerPromptHook(state);

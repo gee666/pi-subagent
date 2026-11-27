@@ -1,17 +1,19 @@
 import { budgetPrompt } from "../budget.js";
-import { MESSAGE_SUBAGENT_TOOL_NAME, STOP_SUBAGENT_TOOL_NAME, SUBAGENT_TOOL_NAME } from "../types.js";
-import { getSubagentsToolDescription } from "./prompts.js";
+import { STOP_SUBAGENT_TOOL_NAME, SUBAGENT_TOOL_NAME } from "../types.js";
+import { configuredMessagePrompt, getSubagentsToolDescription } from "./prompts.js";
 import { ensureBudget } from "./runtime.js";
 import type { ExtensionState } from "./state.js";
 import { schedulerFor } from "./scheduler.js";
+import { externalAgentsPrompt } from "./external-agents.js";
 
 export function registerPromptHook(state: ExtensionState): void {
   state.pi.on("before_agent_start", async (event) => {
     try {
+      const external = externalAgentsPrompt(state);
       if (!state.canDelegate) {
-        if (!state.toolsRegistered) return;
+        if (!state.toolsRegistered) return external ? { systemPrompt: `${event.systemPrompt}${external}` } : undefined;
         return {
-          systemPrompt: `${event.systemPrompt}\n\nDelegation is disabled. Use stop_subagent with one worker name or an array of names to kill each target and its entire descendant subtree, including queued tasks and resumes. Other branches are unaffected; spent and reserved budget is not refunded.`,
+          systemPrompt: `${event.systemPrompt}\n\nDelegation is disabled. Use stop_subagent with one worker name or an array of names to kill each target and its entire descendant subtree, including queued tasks and resumes. Other branches are unaffected; spent and reserved budget is not refunded.${external}`,
         };
       }
 
@@ -37,7 +39,7 @@ export function registerPromptHook(state: ExtensionState): void {
         state.configuredToolPrompts[SUBAGENT_TOOL_NAME] ??
         `### Subagent use
 
-${getSubagentsToolDescription(hasAgentTypes)}
+${getSubagentsToolDescription(hasAgentTypes, state.currentDepth === 0)}
 
 - Maximum tasks per call: ${state.maxTasksPerCall}. Global live-worker limit across the entire nested tree: ${concurrency}. Live waiting parents also count. Currently ${running} live or stopping, ${queued} tasks queued, ${suspended} parents suspended or waiting to wake. Accepted tasks beyond that limit queue until a slot is free. Queued tasks already reserve their budget. Neither limit increases the task-wide agent budget.`;
       const delegationStackText =
@@ -56,12 +58,12 @@ ${
       : "- Untyped workers are limited by depth and budget, not agent-type cycles."
 }`;
       const resumeGuidance =
-        state.configuredToolPrompts[MESSAGE_SUBAGENT_TOOL_NAME] ??
+        configuredMessagePrompt(state) ??
         `### Subagent messages
 
 Launches return immediately with durable worker names and started or queued status. Launches and named resumes at every depth share the same tree-global live-worker limit. Idle parents can be checkpointed and unloaded so children run first, then resume from their saved session when capacity is free. Each worker's completion arrives as a steering message, waking you if idle. Keep working rather than waiting on the launch tool.
 
-Use \`message_subagent\` with { "name": "John", "message": "Now also update the tests." } to steer one of your own direct children or wake it with its saved context and original model settings. Do not address grandchildren, siblings, ancestors or another agent's workers; those requests return errors. A suspended parent cannot receive manual messages until it has resumed. Set "name" to an array, e.g. ["John", "Maria"], to send the same message to several workers concurrently. Each recipient sees only the message, never the recipient list.
+Use \`message_agent\` with { "name": "John", "message": "Now also update the tests." } to steer one of your own direct children or wake it with its saved context and original model settings. Do not address grandchildren, siblings, ancestors or another agent's workers; those requests return errors. A suspended parent cannot receive manual messages until it has resumed. Set "name" to an array, e.g. ["John", "Maria"], to send the same message to several workers concurrently. Each recipient sees only the message, never the recipient list.
 
 Do not run bash sleep or poll for results. Finish your turn and go idle when there is no other work; child completions and messages wake you automatically. Keep the session open.
 
@@ -69,7 +71,7 @@ A message to a queued direct child is retained until it starts; it does not bypa
 
 Optional \`max_subagents_allowed\` changes the lifetime descendant cap without resetting spending. Omit it to keep the current allowance. Increases reserve slots from the original launcher; decreases do not refund slots. Names survive restarts.
 
-Workers can call \`message_lead_agent\` to notify their immediate parent without waiting for a reply. If the parent is suspended this tool returns an error; finish the task instead, and its automatic completion is retained for the parent's next wake. Reply with \`message_subagent\`; the reply wakes an idle worker.`;
+Workers can call \`message_lead_agent\` to notify their immediate parent without waiting for a reply. If the parent is suspended this tool returns an error; finish the task instead, and its automatic completion is retained for the parent's next wake. Reply with \`message_agent\`; the reply wakes an idle worker.`;
       const stopGuidance =
         state.configuredToolPrompts[STOP_SUBAGENT_TOOL_NAME] ??
         `### Stop subagents
@@ -80,7 +82,7 @@ Use \`stop_subagent\` with { "name": "John" } or { "name": ["John", "Maria"] } w
 
 ${hasAgentTypes ? "The following agent types are available via the `subagents` tool:" : "Use the `subagents` tool to launch workers:"}
 
-${agentList}\n\n${subagentsGuidance}\n\n${delegationGuardGuidance}\n\n${resumeGuidance}\n\n${stopGuidance}`,
+${agentList}\n\n${subagentsGuidance}\n\n${delegationGuardGuidance}\n\n${resumeGuidance}\n\n${stopGuidance}${external}`,
       };
     } catch (err) {
       console.error("[pi-subagent] Error in before_agent_start:", err);

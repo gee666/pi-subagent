@@ -156,7 +156,7 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
   const { executeParallel } = await import("../../extension/execution.ts");
   const { startBackground } = await import("../../extension/async-jobs.ts");
   const { makeDetailsFactory } = await import("../../extension/details.ts");
-  const { registerMessageSubagentTool } = await import("../../extension/message-tool.ts");
+  const { registerMessageAgentTool } = await import("../../extension/message-tool.ts");
   const agent = { name: "worker", description: "test", systemPrompt: "", source: "user", filePath: "" };
   const budgets = JSON.parse(fs.readFileSync(path.join(root, "budgets.json"), "utf8"));
   startBackground(state, "original-nested-call", childNames, (signal) =>
@@ -176,8 +176,8 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
       { jobId: "original-nested-call", names: childNames, budgets: childNames.map((name) => budgets[name]) },
     ),
   );
-  registerMessageSubagentTool(state);
-  const tool = tools.get("message_subagent");
+  registerMessageAgentTool(state);
+  const tool = tools.get("message_agent");
   const receipt = await tool.execute(
     "queued-steer",
     { name: childNames[0], message: "queued-child-note" },

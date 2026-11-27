@@ -28,14 +28,21 @@ import { SingleMessageSubagentParams as MessageSubagentParams, validatePreparedA
 import { registerMessageBatchTool } from "./message-batch.js";
 import type { ExtensionState } from "./state.js";
 import { assertChildCanReceiveMessage } from "./child-ownership.js";
+import { messageExternalAgent } from "./external-message.js";
+import { configuredMessagePrompt } from "./prompts.js";
+import { MESSAGE_AGENT_TOOL_NAME } from "../types.js";
 
-export function registerMessageSubagentTool(state: ExtensionState) {
+const CHILD_DESCRIPTION =
+  "Send the same message to one or more named subagents. Running subagents are steered; idle subagents resume with their saved context and original model settings. Returns without waiting for completion. Optional max_subagents_allowed replaces its lifetime descendant cap without resetting spending or refunding reserved slots. Omit to retain its allowance.";
+const EXTERNAL_DESCRIPTION =
+  " You can also message other main agents on this machine by the names discover_external_agents lists, for example to coordinate shared resources. Running agents are steered and idle ones wake up; they can reply to you the same way. max_subagents_allowed does not apply to external agents.";
+
+export function registerMessageAgentTool(state: ExtensionState) {
   registerMessageBatchTool(state, {
-    name: "message_subagent",
-    label: "Message subagent",
+    name: MESSAGE_AGENT_TOOL_NAME,
+    label: "Message agent",
     description:
-      state.configuredToolPrompts.message_subagent ??
-      "Send the same message to one or more named subagents. Running subagents are steered; idle subagents resume with their saved context and original model settings. Returns without waiting for completion. Optional max_subagents_allowed replaces its lifetime descendant cap without resetting spending or refunding reserved slots. Omit to retain its allowance.",
+      configuredMessagePrompt(state) ?? `${CHILD_DESCRIPTION}${state.currentDepth === 0 ? EXTERNAL_DESCRIPTION : ""}`,
     parameters: MessageSubagentParams,
     prepareArguments: (args) => {
       if (args && typeof args === "object" && "max_subagents_allowed" in args && args.max_subagents_allowed === null) {
@@ -80,6 +87,11 @@ export function registerMessageSubagentTool(state: ExtensionState) {
         const { name, message, max_subagents_allowed } = validatePreparedArguments(MessageSubagentParams, rawParams);
         recipient = resolveMessageRecipient(state, name);
         checkCurrent();
+        const external = await messageExternalAgent(state, name, message, {
+          maxSubagentsAllowed: max_subagents_allowed,
+          signal,
+        });
+        if (external) return result(external, "sent");
         if (!state.canDelegate) throw new Error("Subagent messaging is disabled for this session.");
         assertChildCanReceiveMessage(state, name);
         recordToolCallStart(toolCallId);
@@ -280,7 +292,7 @@ export function registerMessageSubagentTool(state: ExtensionState) {
       const cache = context?.state ?? {};
       if (!cache.recipient || cache.recipient.name !== name) cache.recipient = resolveMessageRecipient(state, name);
       return new Text(
-        `${theme.fg("toolTitle", theme.bold("message subagent "))}${theme.fg("accent", formatSubagentLabel(cache.recipient))}`,
+        `${theme.fg("toolTitle", theme.bold("message agent "))}${theme.fg("accent", formatSubagentLabel(cache.recipient))}`,
         0,
         0,
       );

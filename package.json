@@ -63,7 +63,7 @@
     "build": "node scripts/build-startup.mjs",
     "prepack": "npm run build",
     "pretest": "npm install --save-dev --ignore-scripts @earendil-works/pi-agent-core@latest @earendil-works/pi-ai@latest @earendil-works/pi-coding-agent@latest @earendil-works/pi-tui@latest && npm run typecheck",
-    "test": "node --import tsx/esm --test test/*.test.ts test/*.test.mjs",
+    "test": "node --import tsx/esm --import ./test/setup-env.mjs --test test/*.test.ts test/*.test.mjs",
     "test:package": "node --test test/startup-*.test.mjs",
     "test:evergreen": "npm run pretest && node scripts/evergreen.mjs",
     "typecheck": "tsc --noEmit",
@@ -73,10 +73,10 @@
     "check": "npm test && npm run format:check && npm run check:size"
   },
   "devDependencies": {
-    "@earendil-works/pi-agent-core": "^1.6.1",
-    "@earendil-works/pi-ai": "^1.6.1",
-    "@earendil-works/pi-coding-agent": "^1.6.1",
-    "@earendil-works/pi-tui": "^1.6.1",
+    "@earendil-works/pi-agent-core": "^1.7.0",
+    "@earendil-works/pi-ai": "^1.7.0",
+    "@earendil-works/pi-coding-agent": "^1.7.0",
+    "@earendil-works/pi-tui": "^1.7.0",
     "@sinclair/typebox": ">=0.34.0",
     "@types/node": "^25.9.9",
     "esbuild": "^0.28.2",

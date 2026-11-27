@@ -126,7 +126,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
         // A shared registry alone must not confer ownership or permit a budget increase.
         const foreign = await open('other-session', [customEntry(SUBAGENT_NAMES_CUSTOM_TYPE,
           { namesFile, ownerId: 'other-owner' })]);
-        const denied = await foreign.call('message_subagent', {
+        const denied = await foreign.call('message_agent', {
           name: pending.name, message: 'not yours', max_subagents_allowed: 2,
         });
         assert.equal(denied.isError, true);
@@ -140,7 +140,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
         assert.equal(exhausted.isError, true);
         assert.match(text(exhausted), /has 0 slots left/);
         const before = reopened.host.calls.sentMessages.length;
-        const resumed = await reopened.call('message_subagent', { name: pending.name, message: 'now verify the change' });
+        const resumed = await reopened.call('message_agent', { name: pending.name, message: 'now verify the change' });
         assertSuccess(resumed);
         assert.equal((await completion(reopened, before)).name, pending.name);
         assert.equal(readBudget(budget).remaining, 0, 'resume consumes no new worker slot');

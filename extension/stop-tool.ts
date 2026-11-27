@@ -96,7 +96,7 @@ export function registerStopSubagentTool(state: ExtensionState): void {
     label: "Stop subagent",
     description:
       state.configuredToolPrompts[STOP_SUBAGENT_TOOL_NAME] ??
-      "Immediately kill named workers and all their descendants, including detached processes, queued tasks and queued resumes at every depth. name accepts one name or an array of names, but only your own direct children may be targeted. Requests targeting grandchildren, siblings or another agent's workers return an error. Stopping a direct child still stops its entire subtree. Other branches keep running. Stops do not refund spent or reserved budget. Reports stopped, canceled, idle, or unknown for each requested name and affected descendant. A later explicit message_subagent can resume a stopped worker with a saved session.",
+      "Immediately kill named workers and all their descendants, including detached processes, queued tasks and queued resumes at every depth. name accepts one name or an array of names, but only your own direct children may be targeted. Requests targeting grandchildren, siblings or another agent's workers return an error. Stopping a direct child still stops its entire subtree. Other branches keep running. Stops do not refund spent or reserved budget. Reports stopped, canceled, idle, or unknown for each requested name and affected descendant. A later explicit message_agent can resume a stopped worker with a saved session.",
     parameters: StopSubagentParams,
     prepareArguments: (args) => validatePreparedArguments(StopSubagentParams, args),
     async execute(toolCallId, rawParams, signal) {

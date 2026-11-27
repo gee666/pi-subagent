@@ -99,10 +99,10 @@ test("legacy resume-disable env and JSON preserve names, messaging tools and pro
         try {
           await host.emit("session_start", {}, ctx);
           assert.ok(host.getActiveTools().includes("subagents"));
-          assert.ok(host.getActiveTools().includes("message_subagent"));
+          assert.ok(host.getActiveTools().includes("message_agent"));
           const prompt = (await host.emit("before_agent_start", {}, ctx)).at(-1) as { systemPrompt: string };
           assert.match(prompt.systemPrompt, /durable worker names/);
-          assert.match(prompt.systemPrompt, /Use `message_subagent`/);
+          assert.match(prompt.systemPrompt, /Use `message_agent`/);
           const response = await host.callAndWait(
             "subagents",
             "failed-call",

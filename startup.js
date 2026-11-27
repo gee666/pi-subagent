@@ -63,7 +63,8 @@ var SETTING_DEFINITIONS = [
   ["runner", "startupTimeoutMs", "PI_SUBAGENT_STARTUP_TIMEOUT", "integer"],
   ["runner", "startupRetries", "PI_SUBAGENT_STARTUP_RETRIES", "integer"],
   ["runner", "command", "PI_SUBAGENT_PI_COMMAND", "string"],
-  ["runner", "argsPrefix", "PI_SUBAGENT_PI_ARGS_PREFIX", "list"]
+  ["runner", "argsPrefix", "PI_SUBAGENT_PI_ARGS_PREFIX", "list"],
+  ["messaging", "directory", "PI_SUBAGENT_AGENTS_DIR", "string"]
 ];
 var SESSION_SETTING_OVERRIDES = /* @__PURE__ */ Symbol("subagent session settings");
 function withSessionSettings(settings, overrides = {}) {
@@ -86,6 +87,7 @@ function encode(value, type) {
     return JSON.stringify(value);
   return void 0;
 }
+var PERSONAL_ONLY = /* @__PURE__ */ new Set(["runner.command", "runner.argsPrefix", "messaging.directory"]);
 function readSettings(config, file, personal = true) {
   const settings = {};
   for (const group of new Set(SETTING_DEFINITIONS.map(([group2]) => group2))) {
@@ -95,8 +97,8 @@ function readSettings(config, file, personal = true) {
   for (const [group, key, env, type] of SETTING_DEFINITIONS) {
     const section = config[group];
     if (!record(section) || !Object.hasOwn(section, key)) continue;
-    if (!personal && group === "runner" && (key === "command" || key === "argsPrefix")) {
-      console.warn(`[pi-subagent] Ignoring project runner.${key} in "${file}". This setting is personal-only.`);
+    if (!personal && PERSONAL_ONLY.has(`${group}.${key}`)) {
+      console.warn(`[pi-subagent] Ignoring project ${group}.${key} in "${file}". This setting is personal-only.`);
       continue;
     }
     const value = encode(section[key], type);
@@ -805,1545 +807,11 @@ function saveSubagentSettings(cwd, scope, settings) {
   return file;
 }
 
-// agents.ts
-import { getAgentDir as getAgentDir4, parseFrontmatter } from "@earendil-works/pi-coding-agent";
-import * as fs5 from "node:fs";
-import * as path6 from "node:path";
-var DEFAULT_AGENT = {
-  name: "",
-  description: "",
-  systemPrompt: "",
-  source: "default",
-  filePath: ""
-};
-function isDirectory(p) {
-  try {
-    return fs5.statSync(p).isDirectory();
-  } catch {
-    return false;
-  }
-}
-function findNearestProjectAgentsDir(cwd) {
-  let dir = cwd;
-  while (true) {
-    const candidate = path6.join(dir, ".pi", "agents");
-    if (isDirectory(candidate)) return candidate;
-    const parent = path6.dirname(dir);
-    if (parent === dir) return null;
-    dir = parent;
-  }
-}
-function parseLayerSetting(value, field, filePath) {
-  if (value === void 0) return true;
-  if (typeof value === "string") {
-    const normalized = value.trim().toLowerCase();
-    if (normalized === "enabled") return true;
-    if (normalized === "disabled") return false;
-    if (normalized === "only") return "only";
-  }
-  console.warn(`[pi-subagent] Ignoring invalid ${field} field in "${filePath}". Expected enabled, disabled, or only.`);
-  return true;
-}
-function parseNumberedLayers(frontmatter, filePath) {
-  const rules = [];
-  for (const [field, value] of Object.entries(frontmatter)) {
-    if (!field.startsWith("nth-layer")) continue;
-    const match = /^nth-layer\(([^)]+)\)$/.exec(field);
-    const parts = match?.[1].split(",").map((part) => part.trim());
-    if (!parts || !parts.every((part) => /^-?\d+$/.test(part) && Number.isSafeInteger(Number(part)) && Number(part) !== 0)) {
-      console.warn(
-        `[pi-subagent] Ignoring invalid layer selector "${field}" in "${filePath}". Use nonzero integers, for example nth-layer(1,2,-1).`
-      );
-      continue;
-    }
-    rules.push({ layers: [...new Set(parts.map(Number))], setting: parseLayerSetting(value, field, filePath) });
-  }
-  return rules;
-}
-function parseAgentFile(filePath, source) {
-  let content;
-  try {
-    content = fs5.readFileSync(filePath, "utf-8");
-  } catch {
-    return null;
-  }
-  let parsed;
-  try {
-    parsed = parseFrontmatter(content);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    console.warn(`[pi-subagent] Skipping invalid agent file "${filePath}": ${message}`);
-    return null;
-  }
-  const frontmatter = parsed.frontmatter ?? {};
-  const body = parsed.body ?? "";
-  const name = typeof frontmatter.name === "string" ? frontmatter.name.trim() : "";
-  const description = typeof frontmatter.description === "string" ? frontmatter.description.trim() : "";
-  if (!name || !description) return null;
-  let tools;
-  const rawTools = typeof frontmatter.tools === "string" ? frontmatter.tools.split(",") : frontmatter.tools;
-  if (Array.isArray(rawTools)) {
-    const parsedTools = rawTools.filter((tool) => typeof tool === "string").map((tool) => tool.trim()).filter(Boolean);
-    if (parsedTools.length > 0) tools = parsedTools;
-  } else if (frontmatter.tools !== void 0) {
-    console.warn(
-      `[pi-subagent] Ignoring invalid tools field in "${filePath}". Expected a comma-separated string or string array.`
-    );
-  }
-  return {
-    name,
-    description,
-    tools,
-    model: typeof frontmatter.model === "string" ? frontmatter.model : void 0,
-    thinking: typeof frontmatter.thinking === "string" ? frontmatter.thinking : void 0,
-    firstLayer: parseLayerSetting(frontmatter["first-layer"], "first-layer", filePath),
-    secondLayer: parseLayerSetting(frontmatter["second-layer"], "second-layer", filePath),
-    lastLayer: parseLayerSetting(frontmatter["last-layer"], "last-layer", filePath),
-    layerRules: parseNumberedLayers(frontmatter, filePath),
-    systemPrompt: body,
-    source,
-    filePath
-  };
-}
-function loadAgentsFromDir(dir, source) {
-  if (!fs5.existsSync(dir)) return [];
-  let entries;
-  try {
-    entries = fs5.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-  entries.sort((a, b) => a.name.localeCompare(b.name));
-  const agents = [];
-  for (const entry of entries) {
-    if (!entry.name.endsWith(".md")) continue;
-    if (!entry.isFile() && !entry.isSymbolicLink()) continue;
-    const agent = parseAgentFile(path6.join(dir, entry.name), source);
-    if (agent) agents.push(agent);
-  }
-  return agents;
-}
-function dedupeAgents(...layers) {
-  const agentMap = /* @__PURE__ */ new Map();
-  for (const agents of layers) {
-    for (const agent of agents) agentMap.set(agent.name, agent);
-  }
-  return Array.from(agentMap.values());
-}
-function isAgentEnabledAtLayer(agent, targetDepth, maxDepth) {
-  if (!Number.isInteger(targetDepth) || !Number.isInteger(maxDepth) || targetDepth < 1 || targetDepth > maxDepth)
-    return false;
-  const rules = [
-    { layers: [1], setting: agent.firstLayer ?? true },
-    { layers: [2], setting: agent.secondLayer ?? true },
-    { layers: [-1], setting: agent.lastLayer ?? true },
-    ...agent.layerRules ?? []
-  ];
-  let hasOnly = false;
-  let matchesOnly = false;
-  for (const { layers, setting } of rules) {
-    const matches = layers.some((layer) => (layer < 0 ? maxDepth + layer + 1 : layer) === targetDepth);
-    if (setting === false && matches) return false;
-    if (setting === "only") {
-      hasOnly = true;
-      if (matches) matchesOnly = true;
-    }
-  }
-  return !hasOnly || matchesOnly;
-}
-function filterAdvertisedAgents(agents, targetDepth, maxDepth, delegationStack, preventCycles) {
-  const blocked = preventCycles ? new Set(delegationStack) : null;
-  return agents.filter((agent) => isAgentEnabledAtLayer(agent, targetDepth, maxDepth) && !blocked?.has(agent.name));
-}
-function discoverAgents(cwd, scope, _settings) {
-  const userDir = path6.join(getAgentDir4(), "agents");
-  const projectAgentsDir = findNearestProjectAgentsDir(cwd);
-  const userAgents = loadAgentsFromDir(userDir, "user");
-  const projectAgents = projectAgentsDir ? loadAgentsFromDir(projectAgentsDir, "project") : [];
-  if (scope === "user") return { agents: dedupeAgents(userAgents), projectAgentsDir };
-  if (scope === "project") return { agents: dedupeAgents(projectAgents), projectAgentsDir };
-  return { agents: dedupeAgents(userAgents, projectAgents), projectAgentsDir };
-}
-
-// types/contracts.ts
-var SUBAGENT_TOOL_NAME = "subagents";
-var RESUME_SUBAGENTS_TOOL_NAME = "resume_subagents";
-var MESSAGE_SUBAGENT_TOOL_NAME = "message_subagent";
-var STOP_SUBAGENT_TOOL_NAME = "stop_subagent";
-var SUBAGENT_COMPLETION_TYPE = "subagent_completion";
-var SUBAGENT_MESSAGE_TYPE = "subagent_message";
-function isSubagentLaunchToolName(name) {
-  return name === SUBAGENT_TOOL_NAME || name === "subagent";
-}
-function isSubagentToolName(name) {
-  return isSubagentLaunchToolName(name) || name === RESUME_SUBAGENTS_TOOL_NAME || name === MESSAGE_SUBAGENT_TOOL_NAME || name === STOP_SUBAGENT_TOOL_NAME;
-}
-var DEFAULT_DELEGATION_MODE = "spawn";
-var MAX_LIVE_LOG_ENTRIES = 6;
-
-// types/outcomes.ts
-var INCOMPLETE_STOP_REASONS = /* @__PURE__ */ new Set(["error", "aborted", "length", "incomplete", "max_tokens"]);
-function isResultError(r) {
-  return r.exitCode > 0 || INCOMPLETE_STOP_REASONS.has(r.stopReason ?? "");
-}
-function isResultSuccess(r) {
-  return r.exitCode === 0 && !isResultError(r);
-}
-function subagentDetailsHaveErrors(value) {
-  return isSubagentDetails(value) && value.results.some((result) => isResultError(result));
-}
-function isSubagentDetails(value) {
-  if (!value || typeof value !== "object") return false;
-  const maybe = value;
-  return (maybe.mode === "single" || maybe.mode === "parallel") && maybe.delegationMode === "spawn" && Array.isArray(maybe.results);
-}
-
-// types/records.ts
-function isRecord3(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-function recordArray(value) {
-  return Array.isArray(value) ? value.filter(isRecord3) : [];
-}
-
-// types/messages.ts
-function asyncJobId(details) {
-  const id = Reflect.get(details, "asyncJobId");
-  return typeof id === "string" ? id : void 0;
-}
-function subagentExecutionId(result) {
-  if (!result.sessionDir || result.startedAt === void 0) return void 0;
-  return JSON.stringify([result.sessionDir, result.startedAt]);
-}
-function extractToolCalls(messages) {
-  const counts = {};
-  for (const msg of recordArray(messages)) {
-    if (msg.role !== "assistant") continue;
-    for (const part of recordArray(msg.content)) {
-      if (part.type !== "toolCall") continue;
-      const name = typeof part.name === "string" ? part.name : "unknown";
-      counts[name] = (counts[name] ?? 0) + 1;
-    }
-  }
-  return counts;
-}
-var finalOutputs = /* @__PURE__ */ new WeakMap();
-function getFinalOutput(messages, fallback) {
-  if (!Array.isArray(messages)) return fallback ?? "";
-  const history = messages;
-  const cached = finalOutputs.get(history);
-  const appended = cached && cached.length <= history.length && (cached.length === 0 || history[cached.length - 1] === cached.last);
-  let output = appended ? cached.output : void 0;
-  search: for (let i = history.length - 1; i >= (appended ? cached.length : 0); i--) {
-    const msg = history[i];
-    if (isRecord3(msg) && msg.role === "assistant" && Array.isArray(msg.content)) {
-      for (let j = msg.content.length - 1; j >= 0; j--) {
-        const part = msg.content[j];
-        if (!isRecord3(part)) continue;
-        if (part.type === "text" && typeof part.text === "string") {
-          output = part.text;
-          break search;
-        }
-      }
-    }
-  }
-  finalOutputs.set(history, { length: history.length, last: history[history.length - 1], output });
-  return output ?? fallback ?? "";
-}
-function getDisplayItems(messages) {
-  const items = [];
-  for (const msg of recordArray(messages)) {
-    if (msg.role === "assistant" && Array.isArray(msg.content)) {
-      for (const part of recordArray(msg.content)) {
-        if (part?.type === "text" && typeof part.text === "string") {
-          items.push({ type: "text", text: part.text });
-        } else if (part?.type === "toolCall" && typeof part.name === "string") {
-          items.push({
-            type: "toolCall",
-            name: part.name,
-            args: isRecord3(part.arguments) ? part.arguments : {}
-          });
-        }
-      }
-    }
-  }
-  return items;
-}
-function batchUsageSummary(results) {
-  const total = emptyUsageSummary();
-  const ids = /* @__PURE__ */ new Set();
-  for (const result of results) {
-    const summary2 = buildUsageSummary([result]);
-    let overlap = 0;
-    for (const id of new Set(summary2.subagentIds ?? [])) {
-      if (ids.has(id)) overlap++;
-      else ids.add(id);
-    }
-    total.subagentCount += Math.max(0, summary2.subagentCount - overlap);
-    for (const key of [
-      "inputTokens",
-      "outputTokens",
-      "cacheReadTokens",
-      "cacheWriteTokens",
-      "costUsd",
-      "turns"
-    ]) {
-      total[key] += summary2[key];
-    }
-  }
-  if (ids.size) total.subagentIds = [...ids];
-  return total;
-}
-function getNestedSubagentResults(messages) {
-  const history = recordArray(messages);
-  const results = [];
-  const launches = /* @__PURE__ */ new Map();
-  for (const msg of history) {
-    if (msg.role !== "toolResult" || !isSubagentToolName(msg.toolName) || !isSubagentDetails(msg.details)) continue;
-    const nested = {
-      details: msg.details,
-      isError: Boolean(msg.isError),
-      toolCallId: typeof msg.toolCallId === "string" ? msg.toolCallId : ""
-    };
-    results.push(nested);
-    if (nested.toolCallId) launches.set(nested.toolCallId, nested);
-  }
-  const changed = /* @__PURE__ */ new Map();
-  const successful = /* @__PURE__ */ new Map();
-  const recoveryKey = (result, exact) => JSON.stringify([result.sessionDir, result.task, ...exact ? [result.startedAt] : []]);
-  for (const msg of history) {
-    if (msg.role !== "custom" || msg.customType !== "subagent_completion" || !isSubagentDetails(msg.details)) continue;
-    for (const result of msg.details.results) {
-      if (result.sessionDir && result.exitCode === 0 && !isResultError(result)) {
-        successful.set(recoveryKey(result, false), result);
-        successful.set(recoveryKey(result, true), result);
-      }
-    }
-    const jobId = asyncJobId(msg.details);
-    const launch = jobId ? launches.get(jobId) : void 0;
-    const taskIndex = Reflect.get(msg.details, "asyncTaskIndex");
-    if (launch && Number.isInteger(taskIndex) && taskIndex >= 0 && taskIndex < launch.details.results.length && msg.details.results.length === 1) {
-      let merged = changed.get(launch);
-      if (!merged) changed.set(launch, merged = [...launch.details.results]);
-      merged[taskIndex] = msg.details.results[0];
-    } else {
-      results.push({ details: msg.details, isError: Boolean(msg.isError), toolCallId: jobId ?? "" });
-    }
-  }
-  for (const launch of launches.values()) {
-    if (!asyncJobId(launch.details)) continue;
-    const current = changed.get(launch) ?? launch.details.results;
-    const merged = current.map((result) => {
-      if (!result.sessionDir || result.exitCode !== -1 && !isResultError(result)) return result;
-      return successful.get(recoveryKey(result, result.startedAt !== void 0)) ?? result;
-    });
-    if (changed.has(launch) || merged.some((result, index) => result !== current[index])) changed.set(launch, merged);
-  }
-  for (const [launch, merged] of changed) {
-    const usageSummary = batchUsageSummary(merged);
-    launch.details = {
-      ...launch.details,
-      results: merged,
-      usageSummary,
-      aggregatedUsage: usageSummaryToUsageStats(usageSummary)
-    };
-    launch.isError = merged.some(isResultError);
-  }
-  const seen = /* @__PURE__ */ new Set();
-  for (const nested of results) {
-    const unique = nested.details.results.filter((result) => {
-      if (!isRecord3(result)) return true;
-      const id = result.exitCode !== -1 ? subagentExecutionId(result) : void 0;
-      if (!id) return true;
-      if (seen.has(id)) return false;
-      seen.add(id);
-      return true;
-    });
-    if (unique.length !== nested.details.results.length) {
-      nested.details = { ...nested.details, usageSummary: batchUsageSummary(unique) };
-    }
-  }
-  return results;
-}
-
-// types/usage.ts
-function emptyUsage() {
-  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 };
-}
-function aggregateUsage(results) {
-  const total = emptyUsage();
-  for (const r of results) {
-    addUsage(total, r.usage ?? emptyUsage());
-  }
-  return total;
-}
-function addUsage(total, delta) {
-  total.input += delta.input;
-  total.output += delta.output;
-  total.cacheRead += delta.cacheRead;
-  total.cacheWrite += delta.cacheWrite;
-  total.cost += delta.cost;
-  total.turns += delta.turns;
-}
-function mergeToolCalls(target, source) {
-  for (const [name, count] of Object.entries(source)) {
-    target[name] = (target[name] ?? 0) + count;
-  }
-}
-function emptyUsageSummary() {
-  return {
-    subagentCount: 0,
-    inputTokens: 0,
-    outputTokens: 0,
-    cacheReadTokens: 0,
-    cacheWriteTokens: 0,
-    costUsd: 0,
-    turns: 0
-  };
-}
-function addUsageSummary(total, delta) {
-  const known = new Set(total.subagentIds ?? []);
-  const incoming = new Set(delta.subagentIds ?? []);
-  const overlap = [...incoming].filter((id) => known.has(id)).length;
-  total.subagentCount += Math.max(0, delta.subagentCount - overlap);
-  if (incoming.size) total.subagentIds = [.../* @__PURE__ */ new Set([...known, ...incoming])];
-  total.inputTokens += delta.inputTokens;
-  total.outputTokens += delta.outputTokens;
-  total.cacheReadTokens += delta.cacheReadTokens;
-  total.cacheWriteTokens += delta.cacheWriteTokens;
-  total.costUsd += delta.costUsd;
-  total.turns += delta.turns;
-}
-function subagentIdentity(result) {
-  if (result.name) return `name:${result.name.toLowerCase()}`;
-  if (result.budget?.directory) return `budget:${result.budget.directory}`;
-  if (result.sessionDir) return `session:${result.sessionDir}`;
-  if (result.sessionId) return `session-id:${result.sessionId}`;
-  return void 0;
-}
-function withSubagentIdentities(summary2, results) {
-  const ids = new Set(summary2.subagentIds ?? []);
-  const visit = (result) => {
-    const id = subagentIdentity(result);
-    if (id) ids.add(id);
-    for (const saved of [result.subtreeUsageSummary, result.priorDescendantUsageSummary]) {
-      for (const id2 of saved?.subagentIds ?? []) ids.add(id2);
-    }
-    for (const nested of getNestedSubagentResults(result.messages ?? [])) {
-      for (const id2 of nested.details.usageSummary?.subagentIds ?? []) ids.add(id2);
-      nested.details.results.forEach(visit);
-    }
-  };
-  results.forEach(visit);
-  return ids.size ? { ...summary2, subagentIds: [...ids], subagentCount: Math.max(summary2.subagentCount, ids.size) } : summary2;
-}
-function usageSummaryFromUsage(usage2, identity2) {
-  return {
-    subagentCount: 1,
-    ...identity2 ? { subagentIds: [identity2] } : {},
-    inputTokens: usage2?.input ?? 0,
-    outputTokens: usage2?.output ?? 0,
-    cacheReadTokens: usage2?.cacheRead ?? 0,
-    cacheWriteTokens: usage2?.cacheWrite ?? 0,
-    costUsd: usage2?.cost ?? 0,
-    turns: usage2?.turns ?? 0
-  };
-}
-function buildUsageSummary(results) {
-  const total = emptyUsageSummary();
-  for (const result of results) {
-    if (result.subtreeUsageSummary) {
-      addUsageSummary(total, withSubagentIdentities(result.subtreeUsageSummary, [result]));
-      continue;
-    }
-    addUsageSummary(total, usageSummaryFromUsage(result.usage, subagentIdentity(result)));
-    if (result.priorDescendantUsageSummary) {
-      addUsageSummary(total, result.priorDescendantUsageSummary);
-    }
-    for (const nested of getNestedSubagentResults(result.messages ?? [])) {
-      addUsageSummary(
-        total,
-        nested.details.usageSummary ? withSubagentIdentities(nested.details.usageSummary, nested.details.results) : buildUsageSummary(nested.details.results)
-      );
-    }
-  }
-  return total;
-}
-function usageSummaryToUsageStats(summary2) {
-  if (!summary2) return void 0;
-  return {
-    input: summary2.inputTokens,
-    output: summary2.outputTokens,
-    cacheRead: summary2.cacheReadTokens,
-    cacheWrite: summary2.cacheWriteTokens,
-    cost: summary2.costUsd,
-    contextTokens: 0,
-    turns: summary2.turns
-  };
-}
-
-// types/details.ts
-function hideProperties(target, keys) {
-  for (const key of keys) {
-    Object.defineProperty(target, key, {
-      value: target[key],
-      enumerable: false,
-      writable: false,
-      configurable: false
-    });
-  }
-}
-function buildUsageTreeNode(result) {
-  const messages = result.messages ?? [];
-  const children = [];
-  for (const nested of getNestedSubagentResults(messages)) {
-    for (const nestedResult of nested.details.results) {
-      children.push(buildUsageTreeNode(nestedResult));
-    }
-  }
-  const ownUsage = result.usage ?? emptyUsage();
-  const ownToolCalls = result.toolCalls ?? extractToolCalls(messages);
-  const aggregatedUsage = emptyUsage();
-  addUsage(aggregatedUsage, ownUsage);
-  const priorDescendantUsage2 = usageSummaryToUsageStats(result.priorDescendantUsageSummary);
-  if (priorDescendantUsage2) addUsage(aggregatedUsage, priorDescendantUsage2);
-  for (const child of children) addUsage(aggregatedUsage, child.aggregatedUsage);
-  const aggregatedToolCalls = { ...ownToolCalls };
-  for (const child of children) mergeToolCalls(aggregatedToolCalls, child.aggregatedToolCalls);
-  return {
-    agent: result.agent,
-    task: result.task,
-    ownUsage,
-    ownToolCalls,
-    aggregatedUsage,
-    aggregatedToolCalls,
-    children
-  };
-}
-function compactSingleResultForDurableDetails(result) {
-  const ref = {
-    messages: [],
-    stderr: "",
-    turnInProgress: false,
-    liveLog: [],
-    stderrTruncatedChars: result.stderrTruncatedChars ?? Math.max(0, result.stderr?.length ?? 0),
-    agent: result.agent,
-    agentSource: result.agentSource,
-    task: result.task,
-    exitCode: result.exitCode,
-    usage: result.usage ?? emptyUsage(),
-    toolCalls: result.toolCalls ?? {},
-    completedTurns: result.completedTurns ?? 0,
-    finalOutput: result.finalOutput ?? getFinalOutput(result.messages ?? []),
-    subtreeUsageSummary: result.subtreeUsageSummary ? withSubagentIdentities(result.subtreeUsageSummary, [result]) : buildUsageSummary([result]),
-    ...result.name !== void 0 ? { name: result.name } : {},
-    ...result.intelligence !== void 0 ? { intelligence: result.intelligence } : {},
-    ...result.startedAt !== void 0 ? { startedAt: result.startedAt } : {},
-    ...result.submittedAt !== void 0 ? { submittedAt: result.submittedAt } : {},
-    ...result.lastActionAt !== void 0 ? { lastActionAt: result.lastActionAt } : {},
-    ...result.stopReason !== void 0 ? { stopReason: result.stopReason } : {},
-    ...result.errorMessage !== void 0 ? { errorMessage: result.errorMessage } : {},
-    ...result.model !== void 0 ? { model: result.model } : {},
-    ...result.thinking !== void 0 ? { thinking: result.thinking } : {},
-    ...result.sessionDir !== void 0 ? { sessionDir: result.sessionDir } : {},
-    ...result.budget !== void 0 ? { budget: result.budget } : {},
-    ...result.sessionId !== void 0 ? { sessionId: result.sessionId } : {}
-  };
-  hideProperties(ref, [
-    "messages",
-    "stderr",
-    "stderrTruncatedChars",
-    "turnInProgress",
-    "liveLog",
-    "liveNestedSubagents",
-    "priorDescendantUsageSummary"
-  ]);
-  return ref;
-}
-function aggregateDetailsFromUsageTree(mode, delegationMode, projectAgentsDir, results, usageTree) {
-  const aggregatedUsage = emptyUsage();
-  const aggregatedToolCalls = {};
-  for (const node of usageTree) {
-    addUsage(aggregatedUsage, node.aggregatedUsage);
-    mergeToolCalls(aggregatedToolCalls, node.aggregatedToolCalls);
-  }
-  return {
-    mode,
-    delegationMode,
-    projectAgentsDir,
-    results,
-    aggregatedUsage,
-    aggregatedToolCalls,
-    usageTree
-  };
-}
-function buildLiveSubagentDetails(mode, delegationMode, projectAgentsDir, results) {
-  return aggregateDetailsFromUsageTree(
-    mode,
-    delegationMode,
-    projectAgentsDir,
-    results,
-    results.map(buildUsageTreeNode)
-  );
-}
-function buildSubagentDetails(mode, delegationMode, projectAgentsDir, results) {
-  const durableResults = results.map(compactSingleResultForDurableDetails);
-  const usageTree = results.map(buildUsageTreeNode);
-  const aggregate = aggregateDetailsFromUsageTree(mode, delegationMode, projectAgentsDir, results, usageTree);
-  const details = {
-    aggregatedUsage: aggregate.aggregatedUsage,
-    aggregatedToolCalls: aggregate.aggregatedToolCalls,
-    usageTree: [],
-    schemaVersion: 3,
-    mode,
-    delegationMode,
-    projectAgentsDir,
-    results: durableResults,
-    usageSummary: buildUsageSummary(results)
-  };
-  hideProperties(details, ["aggregatedUsage", "aggregatedToolCalls", "usageTree"]);
-  return details;
-}
-
-// extension/policy.ts
-var DEFAULT_MAX_DELEGATION_DEPTH = 3;
-var DEFAULT_PREVENT_CYCLE_DELEGATION = true;
-var DEFAULT_PROJECT_AGENT_CONFIRMATION = "ask";
-var SUBAGENT_DEPTH_ENV = "PI_SUBAGENT_DEPTH";
-var SUBAGENT_MAX_DEPTH_ENV = "PI_SUBAGENT_MAX_DEPTH";
-var SUBAGENT_STACK_ENV = "PI_SUBAGENT_STACK";
-var SUBAGENT_PREVENT_CYCLES_ENV = "PI_SUBAGENT_PREVENT_CYCLES";
-var SUBAGENT_CONFIRM_PROJECT_AGENTS_ENV = "PI_SUBAGENT_CONFIRM_PROJECT_AGENTS";
-function parseProjectAgentConfirmationSetting(raw) {
-  if (raw === void 0) return DEFAULT_PROJECT_AGENT_CONFIRMATION;
-  const parsedBoolean = parseBoolean(raw);
-  if (parsedBoolean === true) return "ask";
-  if (parsedBoolean === false) return "never";
-  if (typeof raw !== "string") return null;
-  const normalized = raw.trim().toLowerCase();
-  if (["ask", "prompt", "once"].includes(normalized)) return "ask";
-  if (["never", "allow", "skip"].includes(normalized)) return "never";
-  if (["session", "remember", "yes-for-session"].includes(normalized)) {
-    return "session";
-  }
-  return null;
-}
-function resolveProjectAgentConfirmationSetting(raw) {
-  const parsed = parseProjectAgentConfirmationSetting(raw);
-  if (raw !== void 0 && parsed === null) {
-    console.warn(
-      `[pi-subagent] Ignoring invalid ${SUBAGENT_CONFIRM_PROJECT_AGENTS_ENV}="${String(raw)}". Expected one of: true, false, ask, never, session.`
-    );
-  }
-  return parsed ?? DEFAULT_PROJECT_AGENT_CONFIRMATION;
-}
-function getProjectAgentConfirmationSetting(settings) {
-  return resolveProjectAgentConfirmationSetting(configuredEnv(SUBAGENT_CONFIRM_PROJECT_AGENTS_ENV, settings));
-}
-function parseAgentStack(raw) {
-  if (raw === void 0) return [];
-  if (typeof raw !== "string") return null;
-  if (!raw.trim()) return [];
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return null;
-  }
-  if (!Array.isArray(parsed)) return null;
-  if (!parsed.every((value) => typeof value === "string")) return null;
-  return parsed.map((value) => value.trim()).filter((value) => value.length > 0);
-}
-function getMaxDepthFlagFromArgv(argv) {
-  for (let i = 2; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === "--subagent-max-depth") {
-      return argv[i + 1] ?? "";
-    }
-    if (arg.startsWith("--subagent-max-depth=")) {
-      return arg.slice("--subagent-max-depth=".length);
-    }
-  }
-  return null;
-}
-function getPreventCyclesFlagFromArgv(argv) {
-  for (let i = 2; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === "--subagent-prevent-cycles") {
-      const maybeValue = argv[i + 1];
-      if (maybeValue !== void 0 && !maybeValue.startsWith("--")) {
-        return maybeValue;
-      }
-      return true;
-    }
-    if (arg === "--no-subagent-prevent-cycles") return false;
-    if (arg.startsWith("--subagent-prevent-cycles=")) {
-      return arg.slice("--subagent-prevent-cycles=".length);
-    }
-  }
-  return null;
-}
-function resolveDelegationDepthConfig(pi, settings) {
-  const depthRaw = process.env[SUBAGENT_DEPTH_ENV];
-  const parsedDepth = parseNonNegativeInt(depthRaw);
-  if (depthRaw !== void 0 && parsedDepth === null) {
-    console.warn(
-      `[pi-subagent] Ignoring invalid ${SUBAGENT_DEPTH_ENV}="${depthRaw}". Expected a non-negative integer.`
-    );
-  }
-  const currentDepth = parsedDepth ?? 0;
-  const stackRaw = process.env[SUBAGENT_STACK_ENV];
-  const ancestorAgentStack = parseAgentStack(stackRaw);
-  if (stackRaw !== void 0 && ancestorAgentStack === null) {
-    console.warn(`[pi-subagent] Ignoring invalid ${SUBAGENT_STACK_ENV} value. Expected a JSON array of agent names.`);
-  }
-  const envMaxDepthRaw = configuredEnv(SUBAGENT_MAX_DEPTH_ENV, settings);
-  const envMaxDepth = parseNonNegativeInt(envMaxDepthRaw);
-  if (envMaxDepthRaw !== void 0 && envMaxDepth === null) {
-    console.warn(
-      `[pi-subagent] Ignoring invalid ${SUBAGENT_MAX_DEPTH_ENV}="${envMaxDepthRaw}". Expected a non-negative integer.`
-    );
-  }
-  const argvFlagRaw = getMaxDepthFlagFromArgv(process.argv);
-  const argvFlagMaxDepth = argvFlagRaw !== null ? parseNonNegativeInt(argvFlagRaw) : null;
-  if (argvFlagRaw !== null && argvFlagMaxDepth === null) {
-    console.warn(
-      `[pi-subagent] Ignoring invalid --subagent-max-depth value "${argvFlagRaw}". Expected a non-negative integer.`
-    );
-  }
-  const runtimeFlagValue = pi.getFlag("subagent-max-depth");
-  const runtimeFlagMaxDepth = typeof runtimeFlagValue === "string" ? parseNonNegativeInt(runtimeFlagValue) : null;
-  if (argvFlagRaw === null && typeof runtimeFlagValue === "string" && runtimeFlagMaxDepth === null) {
-    console.warn(
-      `[pi-subagent] Ignoring invalid --subagent-max-depth value "${runtimeFlagValue}". Expected a non-negative integer.`
-    );
-  }
-  const envPreventCyclesRaw = configuredEnv(SUBAGENT_PREVENT_CYCLES_ENV, settings);
-  const envPreventCycles = parseBoolean(envPreventCyclesRaw);
-  if (envPreventCyclesRaw !== void 0 && envPreventCycles === null) {
-    console.warn(
-      `[pi-subagent] Ignoring invalid ${SUBAGENT_PREVENT_CYCLES_ENV}="${envPreventCyclesRaw}". Expected true/false.`
-    );
-  }
-  const argvPreventCyclesRaw = getPreventCyclesFlagFromArgv(process.argv);
-  const argvPreventCycles = typeof argvPreventCyclesRaw === "boolean" ? argvPreventCyclesRaw : parseBoolean(argvPreventCyclesRaw);
-  if (typeof argvPreventCyclesRaw === "string" && argvPreventCycles === null) {
-    console.warn(
-      `[pi-subagent] Ignoring invalid --subagent-prevent-cycles value "${argvPreventCyclesRaw}". Expected true/false.`
-    );
-  }
-  const runtimePreventCyclesRaw = pi.getFlag("subagent-prevent-cycles");
-  const runtimePreventCycles = parseBoolean(runtimePreventCyclesRaw);
-  if (argvPreventCyclesRaw === null && runtimePreventCyclesRaw !== void 0 && runtimePreventCycles === null) {
-    console.warn(
-      `[pi-subagent] Ignoring invalid --subagent-prevent-cycles value "${String(runtimePreventCyclesRaw)}". Expected true/false.`
-    );
-  }
-  const flagMaxDepth = argvFlagMaxDepth ?? runtimeFlagMaxDepth;
-  const requestedMaxDepth = flagMaxDepth ?? envMaxDepth ?? DEFAULT_MAX_DELEGATION_DEPTH;
-  const maxDepth = currentDepth > 0 && envMaxDepth !== null ? Math.min(requestedMaxDepth, envMaxDepth) : requestedMaxDepth;
-  const preventCycles = currentDepth > 0 && envPreventCycles === true || (argvPreventCycles ?? runtimePreventCycles ?? envPreventCycles ?? DEFAULT_PREVENT_CYCLE_DELEGATION);
-  return {
-    currentDepth,
-    maxDepth,
-    canDelegate: currentDepth < maxDepth,
-    ancestorAgentStack: ancestorAgentStack ?? [],
-    preventCycles
-  };
-}
-function filterAgentsForCurrentLayer(agents, currentDepth, maxDepth) {
-  const targetDepth = currentDepth + 1;
-  return agents.filter((agent) => isAgentEnabledAtLayer(agent, targetDepth, maxDepth));
-}
-function filterAgentsForPrompt(agents, currentDepth, maxDepth, delegationStack, preventCycles) {
-  return filterAdvertisedAgents(agents, currentDepth + 1, maxDepth, delegationStack, preventCycles);
-}
-function formatAgentNames(agents) {
-  return agents.map((a) => `${a.name} (${a.source})`).join(", ") || "none";
-}
-function getRequestedProjectAgents(agents, requestedNames) {
-  return Array.from(requestedNames).map((name) => agents.find((a) => a.name === name)).filter((a) => a?.source === "project");
-}
-async function confirmProjectAgentsIfNeeded(projectAgents, projectAgentsDir, ctx) {
-  if (projectAgents.length === 0) return "once";
-  const names = projectAgents.map((a) => a.name).join(", ");
-  const dir = projectAgentsDir ?? "(unknown)";
-  const selection = await ctx.ui.select(
-    `Run project-local agents?
-Agents: ${names}
-Source: ${dir}
-
-Project agents are repo-controlled. Only continue for trusted repositories.`,
-    ["Yes once", "Yes for this session", "No"]
-  );
-  if (selection === "Yes once") return "once";
-  if (selection === "Yes for this session") return "session";
-  return "no";
-}
-function getProjectAgentSessionKey(projectAgentsDir) {
-  return projectAgentsDir ?? "(unknown-project-agents-dir)";
-}
-function ensureSubagentToolActive(pi) {
-  const activeTools = pi.getActiveTools();
-  const wanted = [SUBAGENT_TOOL_NAME, MESSAGE_SUBAGENT_TOOL_NAME, STOP_SUBAGENT_TOOL_NAME];
-  const missing = wanted.filter((tool) => !activeTools.includes(tool));
-  if (missing.length > 0) {
-    pi.setActiveTools([...activeTools, ...missing]);
-  }
-}
-function isRpcMode(argv) {
-  for (let i = 2; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === "--mode" && argv[i + 1] === "rpc") return true;
-    if (arg === "--mode=rpc") return true;
-  }
-  return false;
-}
-function hasCliInitialPrompt(argv) {
-  for (let i = 2; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === "-p" || arg === "--print") return true;
-  }
-  return false;
-}
-
-// extension/runtime.ts
-import { truncateToWidth } from "@earendil-works/pi-tui";
-import * as path15 from "node:path";
-
-// resume.ts
-import * as path11 from "node:path";
-
-// storage/names-identity.ts
-import * as fs6 from "node:fs";
-import * as path7 from "node:path";
-var SUBAGENT_NAMES_FILE_ENV = "PI_SUBAGENT_NAMES_FILE";
-var SUBAGENT_NAMES_CUSTOM_TYPE = "pi-subagent-names";
-function registryHasAgents(file) {
-  try {
-    const parsed = JSON.parse(fs6.readFileSync(file, "utf8"));
-    return isRecord2(parsed) && isRecord2(parsed.agents) && Object.keys(parsed.agents).length > 0;
-  } catch {
-    return false;
-  }
-}
-function findPersistedNamesIdentity(entries) {
-  if (!Array.isArray(entries)) return void 0;
-  const candidates = [];
-  for (const entry of entries) {
-    if (!isRecord2(entry) || entry.type !== "custom" || entry.customType !== SUBAGENT_NAMES_CUSTOM_TYPE) continue;
-    const data = entry.data;
-    if (isRecord2(data) && typeof data.namesFile === "string" && typeof data.ownerId === "string") {
-      candidates.push({ namesFile: data.namesFile, ownerId: data.ownerId });
-    }
-  }
-  if (candidates.length === 0) return void 0;
-  if (candidates.length === 1) return candidates[0];
-  const reversed = [...candidates].reverse();
-  return reversed.find((candidate) => registryHasAgents(candidate.namesFile)) ?? reversed.find((candidate) => {
-    try {
-      return fs6.existsSync(candidate.namesFile);
-    } catch {
-      return false;
-    }
-  }) ?? reversed[0];
-}
-function readSessionHeader(sessionFilePath) {
-  try {
-    const fd = fs6.openSync(sessionFilePath, "r");
-    try {
-      const buf = Buffer.alloc(64 * 1024);
-      const bytes = fs6.readSync(fd, buf, 0, buf.length, 0);
-      const firstLine = buf.toString("utf8", 0, bytes).split("\n")[0];
-      const parsed = JSON.parse(firstLine);
-      return isRecord2(parsed) && parsed.type === "session" ? parsed : void 0;
-    } finally {
-      fs6.closeSync(fd);
-    }
-  } catch {
-    return void 0;
-  }
-}
-var ANCESTOR_WALK_LIMIT = 20;
-function findAncestorNamesFile(sessionRoot, currentSessionId, currentHeader) {
-  let id = currentSessionId;
-  let header = isRecord2(currentHeader) ? currentHeader : void 0;
-  for (let depth = 0; depth < ANCESTOR_WALK_LIMIT && id; depth++) {
-    const candidate = path7.join(sessionRoot, sanitizePathComponent(id), "subagent-names.json");
-    try {
-      if (fs6.existsSync(candidate)) return { namesFile: candidate, ownerId: id };
-    } catch {
-    }
-    const parentPath = header?.parentSession;
-    if (typeof parentPath !== "string" || parentPath.length === 0) return void 0;
-    header = readSessionHeader(parentPath);
-    id = typeof header?.id === "string" ? header.id : void 0;
-  }
-  return void 0;
-}
-var INHERITED_NAMES_FILE = process.env[SUBAGENT_NAMES_FILE_ENV];
-function getInheritedNamesFile() {
-  return INHERITED_NAMES_FILE;
-}
-function getNamesFilePath(sessionRoot, topLevelSessionId, inherited = INHERITED_NAMES_FILE) {
-  if (inherited) return inherited;
-  return path7.join(sessionRoot, sanitizePathComponent(topLevelSessionId), "subagent-names.json");
-}
-
-// storage/names-registry.ts
-import * as fs9 from "node:fs";
-import * as path10 from "node:path";
-
-// storage/names-lock.ts
-import * as fs7 from "node:fs";
-import * as path8 from "node:path";
-var LOCK_RETRY_INTERVAL_MS = 25;
-var LOCK_TIMEOUT_MS = 5e3;
-var LOCK_STALE_MS = 15e3;
-function lockDirFor(file) {
-  return `${file}.lock`;
-}
-async function sleep(ms) {
-  return new Promise((resolve11) => setTimeout(resolve11, ms));
-}
-async function acquireNamesLock(file) {
-  const lockDir = lockDirFor(file);
-  fs7.mkdirSync(path8.dirname(lockDir), { recursive: true });
-  const deadline = Date.now() + LOCK_TIMEOUT_MS;
-  while (true) {
-    try {
-      fs7.mkdirSync(lockDir);
-      return () => {
-        try {
-          fs7.rmdirSync(lockDir);
-        } catch {
-        }
-      };
-    } catch (err) {
-      if (!isRecord2(err) || err.code !== "EEXIST") {
-        throw new Error(
-          `Cannot create subagent name registry lock ${lockDir}: ${err instanceof Error ? err.message : err}`
-        );
-      }
-    }
-    try {
-      const stat = fs7.statSync(lockDir);
-      if (Date.now() - stat.mtimeMs > LOCK_STALE_MS) {
-        const graveyard = `${lockDir}.stale-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-        try {
-          fs7.renameSync(lockDir, graveyard);
-          const stolen = fs7.statSync(graveyard);
-          if (Date.now() - stolen.mtimeMs > LOCK_STALE_MS) {
-            fs7.rmSync(graveyard, { recursive: true, force: true });
-          } else {
-            try {
-              fs7.renameSync(graveyard, lockDir);
-            } catch {
-              fs7.rmSync(graveyard, { recursive: true, force: true });
-            }
-          }
-        } catch {
-        }
-      }
-    } catch {
-    }
-    if (Date.now() > deadline) {
-      throw new Error(`Timed out waiting for subagent name registry lock: ${lockDir}`);
-    }
-    await sleep(LOCK_RETRY_INTERVAL_MS);
-  }
-}
-
-// storage/name-records.ts
-function emptyNamesRegistry() {
-  return { version: 1, counters: {}, agents: {} };
-}
-
-// storage/worker-stops.ts
+// storage/agent-directory.ts
 import * as fs8 from "node:fs";
-import { randomUUID as randomUUID2 } from "node:crypto";
+import * as os3 from "node:os";
 import * as path9 from "node:path";
-function persistWorkerStops(file, names, at = Date.now()) {
-  if (!file || !names.length) return;
-  const directory = `${file}.stops`;
-  fs8.mkdirSync(directory, { recursive: true, mode: 448 });
-  const id = `${at}-${randomUUID2()}`;
-  const candidate = path9.join(directory, `${id}.tmp`);
-  const destination = path9.join(directory, `${id}.json`);
-  const fd = fs8.openSync(candidate, "wx", 384);
-  try {
-    try {
-      fs8.writeFileSync(fd, JSON.stringify({ names: [...new Set(names)], at }));
-      fs8.fsyncSync(fd);
-    } finally {
-      fs8.closeSync(fd);
-    }
-    fs8.renameSync(candidate, destination);
-  } finally {
-    fs8.rmSync(candidate, { force: true });
-  }
-}
-function readWorkerStops(file) {
-  const stops = /* @__PURE__ */ new Map();
-  const directory = `${file}.stops`;
-  let filenames;
-  try {
-    filenames = fs8.readdirSync(directory);
-  } catch (error) {
-    if (isRecord2(error) && error.code === "ENOENT") return stops;
-    throw new Error(`Cannot read worker stop markers at ${directory}; automatic recovery is blocked.`);
-  }
-  for (const filename of filenames) {
-    if (!filename.endsWith(".json")) continue;
-    try {
-      const event = JSON.parse(fs8.readFileSync(path9.join(directory, filename), "utf8"));
-      if (!isRecord2(event) || typeof event.at !== "number" || !Number.isFinite(event.at) || !Array.isArray(event.names) || !event.names.every((name) => typeof name === "string"))
-        throw new Error("invalid stop marker");
-      for (const name of event.names) stops.set(name, Math.max(stops.get(name) ?? 0, event.at));
-    } catch {
-      throw new Error(
-        `Invalid worker stop marker at ${path9.join(directory, filename)}; automatic recovery is blocked.`
-      );
-    }
-  }
-  return stops;
-}
-
-// storage/names-registry.ts
-function isNameRecord(value) {
-  if (!isRecord2(value)) return false;
-  const strings2 = ["name", "agent", "task", "ownerSessionId", "sessionDir"];
-  if (!strings2.every((key) => typeof value[key] === "string") || typeof value.createdAt !== "number") return false;
-  if (!isRecord2(value.forks) || !Object.values(value.forks).every(
-    (fork) => isRecord2(fork) && typeof fork.sessionDir === "string" && typeof fork.createdAt === "number"
-  ))
-    return false;
-  if (value.activeResumes !== void 0 && (!isRecord2(value.activeResumes) || !Object.values(value.activeResumes).every(
-    (marker) => isRecord2(marker) && typeof marker.pid === "number" && typeof marker.at === "number"
-  )))
-    return false;
-  if (value.stoppedAt !== void 0 && (typeof value.stoppedAt !== "number" || !Number.isFinite(value.stoppedAt)))
-    return false;
-  if (value.budget !== void 0 && (!isRecord2(value.budget) || typeof value.budget.directory !== "string"))
-    return false;
-  if (value.tools !== void 0 && (!Array.isArray(value.tools) || !value.tools.every((tool) => typeof tool === "string")))
-    return false;
-  return ["model", "thinking", "intelligence", "lastResumePrompt"].every(
-    (key) => value[key] === void 0 || typeof value[key] === "string"
-  );
-}
-function isNamesRegistry(value) {
-  return isRecord2(value) && value.version === 1 && isRecord2(value.counters) && Object.values(value.counters).every((count) => typeof count === "number") && isRecord2(value.agents) && Object.values(value.agents).every(isNameRecord);
-}
-function readNamesRegistry(file) {
-  let raw;
-  try {
-    raw = fs9.readFileSync(file, "utf8");
-  } catch {
-    return emptyNamesRegistry();
-  }
-  const stops = readWorkerStops(file);
-  try {
-    const parsed = JSON.parse(raw);
-    if (isNamesRegistry(parsed)) {
-      for (const record3 of Object.values(parsed.agents)) {
-        const at = stops.get(record3.name);
-        if (at !== void 0) record3.stoppedAt = Math.max(record3.stoppedAt ?? 0, at);
-      }
-      return parsed;
-    }
-  } catch {
-  }
-  try {
-    const backup = `${file}.corrupt-${Date.now().toString(36)}`;
-    fs9.copyFileSync(file, backup);
-    console.warn(`[pi-subagent] Subagent name registry was corrupt; backed it up to ${backup} and starting fresh.`);
-  } catch {
-    console.warn("[pi-subagent] Subagent name registry was corrupt and could not be backed up; starting fresh.");
-  }
-  return emptyNamesRegistry();
-}
-function writeNamesRegistry(file, registry) {
-  fs9.mkdirSync(path10.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
-  fs9.writeFileSync(tmp, JSON.stringify(registry, null, 2), "utf8");
-  fs9.renameSync(tmp, file);
-}
-async function updateNamesRegistry(file, fn) {
-  const release = await acquireNamesLock(file);
-  try {
-    const registry = readNamesRegistry(file);
-    const result = fn(registry);
-    writeNamesRegistry(file, registry);
-    return result;
-  } finally {
-    release();
-  }
-}
-
-// storage/stopped-workers.ts
-async function markStoppedNames(file, names, at = Date.now()) {
-  persistWorkerStops(file, names, at);
-}
-function excludeStoppedWorkers(plans, entries, calls) {
-  const stops = /* @__PURE__ */ new Map();
-  entries.forEach((entry, order) => {
-    if (entry.type !== "message") return;
-    const message = entry.message;
-    if (message.role !== "toolResult" || message.toolName !== "stop_subagent" || !isRecord2(message.details)) return;
-    const stoppedNames = message.details.stoppedNames;
-    if (Array.isArray(stoppedNames)) {
-      for (const name of stoppedNames) if (typeof name === "string") stops.set(name, order);
-    }
-    const statuses = message.details.statuses;
-    if (!Array.isArray(statuses)) return;
-    for (const status of statuses) {
-      if (isRecord2(status) && typeof status.name === "string" && ["stopped", "canceled"].includes(String(status.status)))
-        stops.set(status.name, order);
-    }
-  });
-  const file = findPersistedNamesIdentity(entries)?.namesFile ?? getInheritedNamesFile();
-  const records = file ? readNamesRegistry(file).agents : {};
-  const persisted = file ? readWorkerStops(file) : /* @__PURE__ */ new Map();
-  if (!stops.size && !persisted.size && !Object.values(records).some((record3) => record3.stoppedAt !== void 0))
-    return plans;
-  return plans.flatMap((plan) => {
-    const order = calls.get(plan.previousToolCallId)?.order ?? Infinity;
-    const keep = plan.tasks.map((_task, index) => {
-      const result = plan.details?.results[index];
-      const name = result?.name;
-      if (!name) return true;
-      if ((stops.get(name) ?? -1) > order) return false;
-      const stoppedAt = persisted.get(name) ?? records[name]?.stoppedAt;
-      return stoppedAt === void 0 || (result?.startedAt ?? records[name]?.createdAt ?? 0) > stoppedAt;
-    });
-    if (keep.every(Boolean)) return [plan];
-    if (!keep.some(Boolean)) return [];
-    return [
-      {
-        ...plan,
-        tasks: plan.tasks.filter((_task, index) => keep[index]),
-        taskIndexes: (plan.taskIndexes ?? plan.tasks.map((_task, index) => index)).filter(
-          (_slot, index) => keep[index]
-        ),
-        details: plan.details ? { ...plan.details, results: plan.details.results.filter((_result, index) => keep[index]) } : void 0
-      }
-    ];
-  });
-}
-
-// resume.ts
-import { getAgentDir as getAgentDir5 } from "@earendil-works/pi-coding-agent";
-
-// resume-tail.ts
-function getMessageText(message) {
-  const content = isRecord2(message) ? message.content : void 0;
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content.map((part) => isRecord2(part) && part.type === "text" && typeof part.text === "string" ? part.text : "").join("");
-}
-function messageHasToolCall(message) {
-  return isRecord2(message) && Array.isArray(message.content) && message.content.some((part) => isRecord2(part) && part.type === "toolCall");
-}
-function isIgnorableTrailingAbortMessage(entry) {
-  if (!isRecord2(entry) || entry.type !== "message") return true;
-  const message = entry.message;
-  if (!isRecord2(message)) return true;
-  return message.role === "assistant" && (message.stopReason === "aborted" || message.stopReason === "error") && getMessageText(message).trim().length === 0 && !messageHasToolCall(message);
-}
-function isResumePromptEntry(entry) {
-  if (!isRecord2(entry) || entry.type !== "message") return false;
-  const message = entry.message;
-  if (!isRecord2(message) || message.role !== "user") return false;
-  return /^Resuming \d+ subagents\.\.\.$/.test(getMessageText(message).trim());
-}
-function isSyntheticResumeModelChange(entry) {
-  return isRecord2(entry) && entry.type === "model_change" && entry.provider === RESUME_PROVIDER;
-}
-function isFailedResumeAttemptTail(entries, start) {
-  let sawSyntheticModel = false;
-  let sawResumePrompt = false;
-  let sawFailure = false;
-  for (let i = start; i < entries.length; i++) {
-    const entry = entries[i];
-    if (isSyntheticResumeModelChange(entry)) {
-      sawSyntheticModel = true;
-      continue;
-    }
-    if (entry?.type === "thinking_level_change") continue;
-    if (isResumePromptEntry(entry)) {
-      if (!sawSyntheticModel) return false;
-      sawResumePrompt = true;
-      continue;
-    }
-    if (isIgnorableTrailingAbortMessage(entry)) {
-      if (entry?.type === "message" && sawResumePrompt) sawFailure = true;
-      continue;
-    }
-    return false;
-  }
-  return sawSyntheticModel && sawResumePrompt && sawFailure;
-}
-function hasOnlyIgnorableTrailingEntries(entries, activityOrder) {
-  const start = activityOrder + 1;
-  for (let i = start; i < entries.length; i++) {
-    if (!isIgnorableTrailingAbortMessage(entries[i])) return isFailedResumeAttemptTail(entries, start);
-  }
-  return true;
-}
-
-// storage/session-entries.ts
-function sessionEntryMessage(entry) {
-  if (!isRecord2(entry)) return void 0;
-  if (entry.type === "message") return isRecord2(entry.message) ? entry.message : void 0;
-  if (entry.type !== "custom_message" || typeof entry.customType !== "string") return void 0;
-  const timestamp = typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : entry.timestamp;
-  return {
-    role: "custom",
-    customType: entry.customType,
-    content: entry.content ?? [],
-    display: entry.display,
-    details: entry.details,
-    timestamp
-  };
-}
-function sessionEntryMessages(entries) {
-  return entries.flatMap((entry) => {
-    const message = sessionEntryMessage(entry);
-    return message ? [message] : [];
-  });
-}
-
-// resume-slots.ts
-function workerKeys(result) {
-  const keys = [];
-  if (result.sessionDir) keys.push(`dir:${result.sessionDir}`);
-  if (result.name) keys.push(`name:${result.name}`);
-  return keys;
-}
-var jobKey = (jobId, index) => JSON.stringify([jobId, index]);
-function findPendingAsyncPlans(entries, launches) {
-  const slots = [];
-  const byKey = /* @__PURE__ */ new Map();
-  const byJob = /* @__PURE__ */ new Map();
-  for (const launch of launches) {
-    launch.details.results.forEach((result, index) => {
-      const keys = workerKeys(result);
-      let slot = keys.map((key) => byKey.get(key)).find((candidate) => candidate !== void 0);
-      if (slot) {
-        Object.assign(slot, { result, order: launch.order, jobId: launch.toolCallId, jobIndex: index });
-      } else if (launch.tasks[index]) {
-        slot = { launch, index, result, order: launch.order, jobId: launch.toolCallId, jobIndex: index };
-        slots.push(slot);
-      } else return;
-      for (const key of keys) byKey.set(key, slot);
-      byJob.set(jobKey(launch.toolCallId, index), slot);
-    });
-  }
-  entries.forEach((entry, order) => {
-    const message = sessionEntryMessage(entry);
-    if (message?.role !== "custom" || message.customType !== SUBAGENT_COMPLETION_TYPE) return;
-    if (!isSubagentDetails(message.details)) return;
-    const jobId = asyncJobId(message.details);
-    const taskIndex = Reflect.get(message.details, "asyncTaskIndex");
-    const launched = byJob.get(jobKey(jobId, taskIndex));
-    for (const result of message.details.results) {
-      if (launched) {
-        if (launched.jobId === jobId && launched.jobIndex === taskIndex) launched.result = result;
-        continue;
-      }
-      const slot = workerKeys(result).map((key) => byKey.get(key)).find((candidate) => candidate !== void 0);
-      if (slot && order > slot.order) slot.result = result;
-    }
-  });
-  const plans = /* @__PURE__ */ new Map();
-  for (const slot of slots) {
-    if (slot.result.exitCode !== -1) continue;
-    const plan = plans.get(slot.launch) ?? { tasks: [], taskIndexes: [], results: [] };
-    plans.set(slot.launch, plan);
-    plan.tasks.push(slot.launch.tasks[slot.index]);
-    plan.taskIndexes.push(slot.index);
-    plan.results.push(slot.result);
-  }
-  return [...plans].map(([launch, { tasks, taskIndexes, results }]) => ({
-    previousToolCallId: launch.toolCallId,
-    tasks,
-    taskIndexes,
-    details: { ...launch.details, results }
-  }));
-}
-
-// ui/value.ts
-function asRecord(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
-}
-function finiteNumber(value) {
-  return typeof value === "number" && Number.isFinite(value) ? value : 0;
-}
-function stringValue(value, fallback = "") {
-  return typeof value === "string" ? value : fallback;
-}
-
-// ui/agent-label.ts
-function formatSubagentLabel(identity2) {
-  const name = stringValue(identity2.name);
-  const agent = stringValue(identity2.agent);
-  const intelligence = stringValue(identity2.intelligence);
-  const qualifier = [intelligence ? displayIntelligence(intelligence) : "", agent].filter(Boolean).join("/");
-  return name ? `${name}${qualifier ? ` (${qualifier})` : ""}` : qualifier || "subagent";
-}
-
-// resume.ts
-var SUBAGENT_RESUME_DISABLE_ENV = "PI_SUBAGENT_DISABLE_RESUME";
-var SUBAGENT_SESSION_ROOT_ENV = "PI_SUBAGENT_SESSION_ROOT";
-function getTaskBranchSize(task) {
-  if (task.max_agents_allowed !== void 0) return task.max_agents_allowed;
-  if (task.max_agents_in_branch !== void 0) return task.max_agents_in_branch;
-  if (task.max_subagents_allowed === void 0) return void 0;
-  return isBudgetAmount(task.max_subagents_allowed) ? task.max_subagents_allowed + 1 : NaN;
-}
-var parseBooleanEnv = parseBoolean;
-function getDefaultSubagentSessionRoot(ctx) {
-  const inheritedRoot = process.env[SUBAGENT_SESSION_ROOT_ENV];
-  if (inheritedRoot) return inheritedRoot;
-  const mainSessionDir = ctx.sessionManager.getSessionDir?.();
-  if (typeof mainSessionDir === "string" && mainSessionDir.length > 0) {
-    return path11.join(mainSessionDir, "subagents");
-  }
-  return path11.join(getAgentDir5(), "sessions", "subagents");
-}
-function buildSubagentSessionDir(root, parentSessionId, toolCallId, index) {
-  const safeParent = sanitizePathComponent(parentSessionId);
-  const safeTool = sanitizePathComponent(toolCallId);
-  return path11.join(root, safeParent, safeTool, String(index));
-}
-function branchEntries(ctx) {
-  const leafId = ctx.sessionManager.getLeafId?.();
-  if (leafId) {
-    const branch = ctx.sessionManager.getBranch?.(leafId);
-    if (Array.isArray(branch)) return branch;
-  }
-  const entries = ctx.sessionManager.getEntries?.();
-  return Array.isArray(entries) ? entries : [];
-}
-function getSubagentToolCalls(message) {
-  if (!isRecord2(message) || message.role !== "assistant" || !Array.isArray(message.content)) return [];
-  const calls = [];
-  for (const part of message.content) {
-    if (!isRecord2(part) || part.type !== "toolCall" || !isSubagentLaunchToolName(part.name)) continue;
-    const id = typeof part.id === "string" ? part.id : typeof part.toolCallId === "string" ? part.toolCallId : void 0;
-    if (id) calls.push({ id, args: part.arguments });
-  }
-  return calls;
-}
-function normalizeTasks(args) {
-  const rawTasks = isRecord2(args) ? args.tasks : void 0;
-  if (!Array.isArray(rawTasks) || rawTasks.length === 0) return null;
-  const tasks = [];
-  for (const task of rawTasks) {
-    if (!isRecord2(task) || task.agent !== void 0 && typeof task.agent !== "string" || typeof task.task !== "string")
-      return null;
-    const agent = task.agent ?? DEFAULT_AGENT.name;
-    const intelligence = task.intelligence ?? void 0;
-    if (intelligence !== void 0 && typeof intelligence !== "string") return null;
-    const normalized = {
-      agent,
-      task: task.task,
-      intelligence
-    };
-    for (const field of ["max_agents_allowed", "max_agents_in_branch", "max_subagents_allowed"]) {
-      if (task[field] !== void 0) normalized[field] = typeof task[field] === "number" ? task[field] : NaN;
-    }
-    const size = getTaskBranchSize(normalized);
-    tasks.push({
-      agent,
-      task: task.task,
-      ...normalized.intelligence !== void 0 ? { intelligence: normalized.intelligence } : {},
-      ...size !== void 0 ? { max_subagents_allowed: size - 1 } : {}
-    });
-  }
-  return tasks;
-}
-function isPiAbortedToolResult(message) {
-  const content = message.content;
-  return message.isError === true && Array.isArray(content) && content.length === 1 && isRecord2(content[0]) && content[0].text === "Operation aborted";
-}
-function interruptedLegacyIndexes(outcome, taskCount) {
-  const indexes2 = Array.from({ length: taskCount }, (_task, index) => index);
-  if (outcome === void 0 || outcome === "interrupted") return indexes2;
-  if (outcome === "rejected" || outcome.results.length === 0) return [];
-  return indexes2.filter((index) => {
-    const result = outcome.results[index];
-    return !result || result.exitCode === -1 || result.stopReason === "aborted";
-  });
-}
-function unstartedResult(task) {
-  return {
-    agent: task.agent,
-    agentSource: "unknown",
-    task: task.task,
-    exitCode: -1,
-    messages: [],
-    stderr: "",
-    usage: emptyUsage(),
-    toolCalls: {},
-    completedTurns: 0,
-    turnInProgress: false,
-    liveLog: []
-  };
-}
-function legacyPlan(previousToolCallId, tasks, outcome, pending2) {
-  const details = typeof outcome === "object" ? outcome : void 0;
-  return {
-    previousToolCallId,
-    tasks: pending2.map((index) => tasks[index]),
-    taskIndexes: pending2,
-    details: details && {
-      ...details,
-      results: pending2.map((index) => details.results[index] ?? unstartedResult(tasks[index]))
-    }
-  };
-}
-function findLatestResumableSubagentCalls(ctx) {
-  const entries = branchEntries(ctx);
-  const calls = /* @__PURE__ */ new Map();
-  const results = /* @__PURE__ */ new Map();
-  const launches = [];
-  entries.forEach((entry, order) => {
-    if (entry?.type !== "message") return;
-    const msg = entry.message;
-    for (const call of getSubagentToolCalls(msg)) {
-      const tasks2 = normalizeTasks(call.args);
-      if (tasks2) calls.set(call.id, { tasks: tasks2, order });
-    }
-    if (msg?.role !== "toolResult" || !isSubagentLaunchToolName(msg.toolName) || typeof msg.toolCallId !== "string")
-      return;
-    const details = isSubagentDetails(msg.details) ? msg.details : void 0;
-    const tasks = calls.get(msg.toolCallId)?.tasks;
-    if (details && asyncJobId(details) && tasks) launches.push({ toolCallId: msg.toolCallId, tasks, details, order });
-    else
-      results.set(msg.toolCallId, {
-        outcome: details ?? (isPiAbortedToolResult(msg) ? "interrupted" : "rejected"),
-        order
-      });
-  });
-  const asyncLaunchIds = new Set(launches.map((launch) => launch.toolCallId));
-  const candidates = [];
-  for (const [id, call] of calls) {
-    if (asyncLaunchIds.has(id)) continue;
-    const result = results.get(id);
-    const pending2 = interruptedLegacyIndexes(result?.outcome, call.tasks.length);
-    if (pending2.length > 0)
-      candidates.push({ id, pending: pending2, callOrder: call.order, activityOrder: result?.order ?? call.order });
-  }
-  const asyncPlans = findPendingAsyncPlans(entries, launches);
-  const latest = candidates.sort((a, b) => a.activityOrder - b.activityOrder).at(-1);
-  if (!latest) return excludeStoppedWorkers(asyncPlans, entries, calls);
-  const batch = candidates.filter((candidate) => candidate.callOrder === latest.callOrder);
-  const siblingResultOrders = Array.from(calls.entries()).filter(([, call]) => call.order === latest.callOrder).map(([toolCallId]) => results.get(toolCallId)?.order).filter((order) => typeof order === "number");
-  const latestBatchActivity = Math.max(
-    latest.callOrder,
-    ...batch.map((candidate) => candidate.activityOrder),
-    ...siblingResultOrders
-  );
-  if (!hasOnlyIgnorableTrailingEntries(entries, latestBatchActivity))
-    return excludeStoppedWorkers(asyncPlans, entries, calls);
-  const legacyPlans = batch.map(
-    ({ id, pending: pending2 }) => legacyPlan(id, calls.get(id)?.tasks ?? [], results.get(id)?.outcome, pending2)
-  );
-  return excludeStoppedWorkers([...asyncPlans, ...legacyPlans], entries, calls);
-}
-function recoveryWorkerLabels(plans) {
-  return plans.flatMap(
-    (plan) => plan.tasks.map((task, index) => formatSubagentLabel(plan.details?.results[index] ?? task))
-  );
-}
-function sameTasks(a, b) {
-  if (a.length !== b.length) return false;
-  return a.every((task, index) => {
-    const other = b[index];
-    return task.agent === other.agent && task.task === other.task && task.intelligence === other.intelligence && (getTaskBranchSize(task) ?? 1) === (getTaskBranchSize(other) ?? 1);
-  });
-}
-function isFinishedResult(result) {
-  return !!result && result.exitCode === 0 && !isResultError(result);
-}
-
-// extension/contracts.ts
-function isRecord4(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-// extension/models.ts
-var SUBAGENT_FALLBACK_MODEL_ENV = "PI_SUBAGENT_FALLBACK_MODEL";
-var RESUME_INTERACTIVE_DELAY_MS = 50;
-var RESUME_MODEL_DEF = {
-  id: RESUME_MODEL_ID,
-  name: "Pi Subagent Resume",
-  reasoning: false,
-  input: ["text"],
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-  // Keep this large so Pi's pre-prompt auto-compaction does not invoke the
-  // synthetic provider before the visible resume prompt is appended. That would
-  // consume the tool-call phase during compaction and the real resume turn
-  // would only see the final text message.
-  contextWindow: 1e6,
-  maxTokens: 16
-};
-function getMessageText2(message) {
-  const content = isRecord4(message) ? message.content : void 0;
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content.map((part) => part?.type === "text" && typeof part.text === "string" ? part.text : "").join("");
-}
-function isSyntheticResumePrompt(context, taskCount) {
-  const messages = isRecord4(context) && Array.isArray(context.messages) ? context.messages : [];
-  const lastUser = [...messages].reverse().find((message) => message?.role === "user");
-  return getMessageText2(lastUser).trim() === `Resuming ${taskCount} subagents...`;
-}
-function formatModelFlag(model) {
-  if (!model?.id || !model?.provider) return void 0;
-  return `${model.provider}/${model.id}`;
-}
-function findLastNonResumeModel(ctx) {
-  const entries = branchEntries(ctx);
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i];
-    if (entry?.type !== "model_change") continue;
-    const provider = entry.provider;
-    const modelId = entry.modelId;
-    if (provider === RESUME_PROVIDER) continue;
-    if (typeof provider !== "string" || typeof modelId !== "string") continue;
-    const model = ctx.modelRegistry?.find?.(provider, modelId);
-    if (model) return model;
-  }
-  return void 0;
-}
-function getEnvFallbackModel(ctx, settings) {
-  const raw = configuredEnv(SUBAGENT_FALLBACK_MODEL_ENV, settings);
-  if (!raw || !raw.includes("/")) return void 0;
-  const [provider, ...idParts] = raw.split("/");
-  const id = idParts.join("/");
-  if (!provider || !id) return void 0;
-  return ctx.modelRegistry?.find?.(provider, id);
-}
-function getRestorableModel(ctx, settings) {
-  if (ctx.model?.provider && ctx.model.provider !== RESUME_PROVIDER) return ctx.model;
-  return findLastNonResumeModel(ctx) ?? getEnvFallbackModel(ctx, settings);
-}
-function selectParentModelForSubagent(currentModel, modelBeforeSynthetic, historicalRealModel, lastRestorableModel) {
-  if (currentModel?.provider && currentModel.provider !== RESUME_PROVIDER) {
-    return currentModel;
-  }
-  return modelBeforeSynthetic ?? historicalRealModel ?? lastRestorableModel;
-}
-
-// extension/usage.ts
-import * as fs12 from "node:fs";
-
-// names.ts
-import * as path13 from "node:path";
-import { randomInt } from "node:crypto";
+import { randomInt, randomUUID as randomUUID3 } from "node:crypto";
 
 // agent-names.ts
 var AGENT_NAMES = [
@@ -3358,17 +1826,2541 @@ var AGENT_NAMES = [
   "Ziryab",
   "Zipporah",
   "Zubaida",
-  "Zuleika"
+  "Zuleika",
+  // Additional short given names from around the world
+  "Abel",
+  "Acacia",
+  "Adaeze",
+  "Adela",
+  "Adelina",
+  "Adrienne",
+  "Afua",
+  "Agata",
+  "Agnes",
+  "Aiko",
+  "Aileen",
+  "Ainara",
+  "Aitana",
+  "Akua",
+  "Alaia",
+  "Alba",
+  "Albina",
+  "Alda",
+  "Aleida",
+  "Alika",
+  "Almira",
+  "Alva",
+  "Amara",
+  "Amira",
+  "Anaya",
+  "Anel",
+  "Anika",
+  "Anita",
+  "Anjali",
+  "Anouk",
+  "Anya",
+  "Aoife",
+  "Aponi",
+  "Arina",
+  "Arlette",
+  "Armida",
+  "Arta",
+  "Asha",
+  "Ashika",
+  "Asta",
+  "Astrid",
+  "Atsuko",
+  "Audra",
+  "Aurelia",
+  "Ava",
+  "Avani",
+  "Awa",
+  "Ayaka",
+  "Ayasha",
+  "Azra",
+  "Azucena",
+  "Bahiyyih",
+  "Baako",
+  "Bao",
+  "Bea",
+  "Beatriz",
+  "Bejna",
+  "Belen",
+  "Benedita",
+  "Berit",
+  "Bertha",
+  "Bhavna",
+  "Bianca",
+  "Birgit",
+  "Blanka",
+  "Bolor",
+  "Brisa",
+  "Brigid",
+  "Bronwen",
+  "Buhle",
+  "Cai",
+  "Calla",
+  "Camila",
+  "Candela",
+  "Carmela",
+  "Casimira",
+  "Catalina",
+  "Cecily",
+  "Celia",
+  "Chanda",
+  "Chaya",
+  "Chiara",
+  "Chidinma",
+  "Chiyo",
+  "Ciara",
+  "Cinzia",
+  "Clemencia",
+  "Coralie",
+  "Corina",
+  "Cosima",
+  "Cristina",
+  "Dagny",
+  "Dahlia",
+  "Dalia",
+  "Danae",
+  "Daria",
+  "Dayana",
+  "Deepa",
+  "Delfina",
+  "Dembe",
+  "Desta",
+  "Devika",
+  "Dilara",
+  "Dina",
+  "Dinara",
+  "Dorota",
+  "Dulce",
+  "Eartha",
+  "Ebba",
+  "Edda",
+  "Ekaterina",
+  "Elif",
+  "Elisa",
+  "Ellen",
+  "Elodie",
+  "Elsa",
+  "Elvira",
+  "Emeka",
+  "Enid",
+  "Enya",
+  "Erika",
+  "Esi",
+  "Esme",
+  "Esperanza",
+  "Estela",
+  "Esther",
+  "Eun",
+  "Evangelina",
+  "Ewa",
+  "Ezinne",
+  "Fabiola",
+  "Fatou",
+  "Fawzia",
+  "Fei",
+  "Felicia",
+  "Fenna",
+  "Fernanda",
+  "Flavia",
+  "Flora",
+  "Folasade",
+  "Fran",
+  "Freya",
+  "Frida",
+  "Fumiko",
+  "Gabriela",
+  "Gaia",
+  "Galina",
+  "Ganna",
+  "Gemma",
+  "Gisela",
+  "Giulia",
+  "Goldie",
+  "Gracia",
+  "Greta",
+  "Gugu",
+  "Guadalupe",
+  "Gulnara",
+  "Haifa",
+  "Halima",
+  "Hana",
+  "Hanna",
+  "Hebe",
+  "Heidi",
+  "Helga",
+  "Hena",
+  "Hilde",
+  "Hiro",
+  "Hoda",
+  "Honor",
+  "Hulda",
+  "Hye",
+  "Ibiso",
+  "Idun",
+  "Ifeoma",
+  "Ilse",
+  "Imani",
+  "Imelda",
+  "Inara",
+  "Indira",
+  "Ingrid",
+  "Iolanda",
+  "Irene",
+  "Irma",
+  "Isabela",
+  "Isha",
+  "Itzel",
+  "Ivana",
+  "Ixchel",
+  "Izusa",
+  "Jabari",
+  "Jacinta",
+  "Jadranka",
+  "Jamila",
+  "Jana",
+  "Jasmin",
+  "Javiera",
+  "Jenna",
+  "Jimena",
+  "Jin",
+  "Jolene",
+  "Josefa",
+  "Juana",
+  "Judit",
+  "Julieta",
+  "Junko",
+  "Kaia",
+  "Kaiya",
+  "Kalani",
+  "Kamala",
+  "Kanako",
+  "Karima",
+  "Kasia",
+  "Katya",
+  "Kavya",
+  "Kayode",
+  "Keiko",
+  "Kemi",
+  "Kenza",
+  "Kiara",
+  "Kimi",
+  "Kiona",
+  "Kira",
+  "Kirsi",
+  "Klara",
+  "Koffi",
+  "Kosara",
+  "Kristina",
+  "Kumiko",
+  "Kwan",
+  "Lakshmi",
+  "Lanna",
+  "Lara",
+  "Lavinia",
+  "Leila",
+  "Leni",
+  "Lenka",
+  "Leyla",
+  "Lia",
+  "Liana",
+  "Libuse",
+  "Lilia",
+  "Lilith",
+  "Lina",
+  "Lindiwe",
+  "Liora",
+  "Lisbet",
+  "Lorena",
+  "Lotte",
+  "Luana",
+  "Luisa",
+  "Luma",
+  "Lumi",
+  "Luz",
+  "Lyudmila",
+  "Maali",
+  "Maelys",
+  "Maha",
+  "Mai",
+  "Maia",
+  "Malika",
+  "Mandla",
+  "Manon",
+  "Mara",
+  "Marisol",
+  "Marit",
+  "Mariyam",
+  "Marta",
+  "Matilde",
+  "Meera",
+  "Mei",
+  "Melike",
+  "Mercedes",
+  "Mihaela",
+  "Mikaela",
+  "Milena",
+  "Mirela",
+  "Mona",
+  "Mora",
+  "Moana",
+  "Mukami",
+  "Nadia",
+  "Naila",
+  "Naima",
+  "Nala",
+  "Nalani",
+  "Nanami",
+  "Narges",
+  "Nasrin",
+  "Nayeli",
+  "Nehir",
+  "Neema",
+  "Nelia",
+  "Nerea",
+  "Ngozi",
+  "Nia",
+  "Nicoletta",
+  "Nika",
+  "Nilufar",
+  "Nkem",
+  "Noor",
+  "Noriko",
+  "Nuria",
+  "Nyota",
+  "Odalys",
+  "Ofelia",
+  "Ola",
+  "Olga",
+  "Omaima",
+  "Oona",
+  "Oriana",
+  "Ornella",
+  "Otilia",
+  "Paloma",
+  "Pascale",
+  "Patience",
+  "Paulina",
+  "Pavla",
+  "Pema",
+  "Penelope",
+  "Perla",
+  "Petra",
+  "Pilar",
+  "Pinar",
+  "Poppy",
+  "Prisca",
+  "Qadira",
+  "Rabia",
+  "Radmila",
+  "Rafaela",
+  "Raina",
+  "Rania",
+  "Rasa",
+  "Rebeca",
+  "Refilwe",
+  "Reina",
+  "Renata",
+  "Riona",
+  "Rishi",
+  "Rita",
+  "Rokia",
+  "Romina",
+  "Rosalind",
+  "Rosario",
+  "Sabrina",
+  "Sachiko",
+  "Safiya",
+  "Sahar",
+  "Salma",
+  "Samira",
+  "Sanaa",
+  "Sapna",
+  "Sarai",
+  "Sayaka",
+  "Sefora",
+  "Selma",
+  "Senait",
+  "Serena",
+  "Shabnam",
+  "Shiori",
+  "Sila",
+  "Silvia",
+  "Sirin",
+  "Sofia",
+  "Sonia",
+  "Sorina",
+  "Stella",
+  "Suha",
+  "Sunniva",
+  "Surya",
+  "Svetla",
+  "Syeda",
+  "Tabitha",
+  "Tala",
+  "Tamara",
+  "Tambu",
+  "Tania",
+  "Tara",
+  "Tatiana",
+  "Teodora",
+  "Thandiwe",
+  "Tiana",
+  "Tilda",
+  "Tomoko",
+  "Torun",
+  "Tsehay",
+  "Tuyet",
+  "Uma",
+  "Ulla",
+  "Ulrike",
+  "Umaima",
+  "Usha",
+  "Vera",
+  "Veronika",
+  "Vida",
+  "Violeta",
+  "Wanjiru",
+  "Wendy",
+  "Wangari",
+  "Xiomara",
+  "Xochitl",
+  "Yara",
+  "Yasmin",
+  "Yelena",
+  "Yuki",
+  "Yvette",
+  "Zahra",
+  "Zainab",
+  "Zamira",
+  "Zara",
+  "Zehra",
+  "Zinhle",
+  "Zoya",
+  "Zsofia",
+  "Adebayo",
+  "Adil",
+  "Aditya",
+  "Akash",
+  "Akira",
+  "Alberto",
+  "Aldo",
+  "Alfonso",
+  "Ali",
+  "Amadou",
+  "Amir",
+  "Anatoli",
+  "Andrei",
+  "Angelo",
+  "Anwar",
+  "Arjun",
+  "Arman",
+  "Arturo",
+  "Asad",
+  "Ashok",
+  "Ato",
+  "Attila",
+  "Aurelio",
+  "Ayodele",
+  "Azim",
+  "Bakary",
+  "Baraka",
+  "Barnabas",
+  "Bashir",
+  "Bayo",
+  "Bjorn",
+  "Bodhi",
+  "Bohdan",
+  "Boris",
+  "Bruno",
+  "Camilo",
+  "Cedric",
+  "Cesar",
+  "Chaim",
+  "Chen",
+  "Chidi",
+  "Cian",
+  "Cillian",
+  "Cosmin",
+  "Dai",
+  "Damir",
+  "Danil",
+  "Dario",
+  "Dawit",
+  "Dimitri",
+  "Dorian",
+  "Dmitri",
+  "Eamon",
+  "Ebo",
+  "Edmundo",
+  "Efe",
+  "Eitan",
+  "Elias",
+  "Elio",
+  "Emir",
+  "Enrique",
+  "Erdem",
+  "Esteban",
+  "Eugenio",
+  "Faisal",
+  "Farid",
+  "Fausto",
+  "Felipe",
+  "Florin",
+  "Franco",
+  "Gael",
+  "Gaston",
+  "Gautam",
+  "Gerardo",
+  "Gideon",
+  "Gilberto",
+  "Gino",
+  "Goran",
+  "Gustavo",
+  "Haider",
+  "Hamid",
+  "Hamza",
+  "Hari",
+  "Haruto",
+  "Hassan",
+  "Hiroshi",
+  "Hugo",
+  "Ibrahim",
+  "Ilya",
+  "Inti",
+  "Ismail",
+  "Ivo",
+  "Jabir",
+  "Jairo",
+  "Jamal",
+  "Jerome",
+  "Jiro",
+  "Joaquin",
+  "Jomo",
+  "Kabir",
+  "Kaito",
+  "Kalinda",
+  "Kamau",
+  "Kanoa",
+  "Karim",
+  "Kazimir",
+  "Kenji",
+  "Kiran",
+  "Kojo",
+  "Kuan",
+  "Lars",
+  "Leandro",
+  "Leonid",
+  "Lorenzo",
+  "Lucas",
+  "Luka",
+  "Lukas",
+  "Malik",
+  "Mamadou",
+  "Mandisa",
+  "Marat",
+  "Marek",
+  "Mateo",
+  "Matias",
+  "Maximo",
+  "Mehdi",
+  "Mikel",
+  "Milan",
+  "Mirza",
+  "Mohan",
+  "Nadir",
+  "Naoki",
+  "Nassim",
+  "Nayan",
+  "Nazim",
+  "Nikolai",
+  "Nnamdi",
+  "Noel",
+  "Obinna",
+  "Ochieng",
+  "Oleg",
+  "Omar",
+  "Orlando",
+  "Oskar",
+  "Osman",
+  "Otieno",
+  "Pablo",
+  "Pavel",
+  "Pedro",
+  "Pietro",
+  "Pranav",
+  "Quang",
+  "Rafiq",
+  "Raimund",
+  "Rajan",
+  "Ramon",
+  "Ravi",
+  "Renzo",
+  "Rey",
+  "Rhys",
+  "Rishab",
+  "Rustam",
+  "Sabir",
+  "Saeed",
+  "Sai",
+  "Samuele",
+  "Santiago",
+  "Sefu",
+  "Shakir",
+  "Shiro",
+  "Sidney",
+  "Sipho",
+  "Soren",
+  "Stellan",
+  "Sudhir",
+  "Suleman",
+  "Tadeo",
+  "Taiwo",
+  "Takeshi",
+  "Tamas",
+  "Tenzin",
+  "Teodor",
+  "Thiago",
+  "Tiago",
+  "Tomas",
+  "Tobias",
+  "Tomasz",
+  "Tunde",
+  "Uzi",
+  "Valen",
+  "Vasco",
+  "Viktor",
+  "Vikram",
+  "Wade",
+  "Wei",
+  "Yahir",
+  "Yannick",
+  "Yaro",
+  "Zaid",
+  "Zakir",
+  "Zoltan",
+  "Zuberi",
+  "Aeron",
+  "Ahanu",
+  "Ailo",
+  "Aiyana",
+  "Akela",
+  "Alkan",
+  "Amani",
+  "Anand",
+  "Anjan",
+  "Ansel",
+  "Apolo",
+  "Arvid",
+  "Ashur",
+  "Aurel",
+  "Avi",
+  "Bimal",
+  "Bram",
+  "Callum",
+  "Dagan",
+  "Dvir",
+  "Eero",
+  "Eliud",
+  "Emrys",
+  "Enzo",
+  "Esau",
+  "Faramarz",
+  "Hadi",
+  "Hinto",
+  "Ikaika",
+  "Ilan",
+  "Ingvar",
+  "Iqbal",
+  "Jorah",
+  "Kailash",
+  "Kalle",
+  "Kenta",
+  "Keoni",
+  "Kofi",
+  "Koji",
+  "Lasse",
+  "Lenny",
+  "Lin",
+  "Lubomir",
+  "Makoa",
+  "Manu",
+  "Mathis",
+  "Mikko",
+  "Nico",
+  "Nikhil",
+  "Nuno",
+  "Olaf",
+  "Onur",
+  "Orvan",
+  "Otto",
+  "Panos",
+  "Piero",
+  "Rahul",
+  "Rami",
+  "Saul",
+  "Sami",
+  "Sandeep",
+  "Sanjay",
+  "Selim",
+  "Shreyas",
+  "Sokol",
+  "Sven",
+  "Tahir",
+  "Tane",
+  "Tino",
+  "Torben",
+  "Ulf",
+  "Urban",
+  "Valdis",
+  "Vojtech",
+  "Waleed",
+  "Wolfgang",
+  "Yanni",
+  "Yorick",
+  "Ziv",
+  "Aarav",
+  "Abebe",
+  "Aiden",
+  "Ajani",
+  "Almaz",
+  "Anatole",
+  "Anders",
+  "Basil",
+  "Benicio",
+  "Boaz",
+  "Cassius",
+  "Chandra",
+  "Dashiell",
+  "Dorin",
+  "Edvard",
+  "Elton",
+  "Emil",
+  "Erasmo",
+  "Ezio",
+  "Fabian",
+  "Farhan",
+  "Ferdinand",
+  "Gaspard",
+  "Gabor",
+  "Hakon",
+  "Harald",
+  "Hiram",
+  "Ignacio",
+  "Ilias",
+  "Jakob",
+  "Joaquim",
+  "Jules",
+  "Kwabena",
+  "Lazar",
+  "Leopold",
+  "Lucian",
+  "Magnus",
+  "Matteo",
+  "Mihai",
+  "Mirko",
+  "Nikos",
+  "Octavio",
+  "Olu",
+  "Orion",
+  "Pierre",
+  "Radu",
+  "Rolf",
+  "Salvador",
+  "Serge",
+  "Stefan",
+  "Taro",
+  "Thane",
+  "Ugo",
+  "Valerio",
+  "Vance",
+  "Viggo",
+  "Yohan",
+  "Zeno",
+  "Zephyr",
+  "Adaora",
+  "Adwoa",
+  "Aya",
+  "Ayita",
+  "Basia",
+  "Ciel",
+  "Dalila",
+  "Dunya",
+  "Elham",
+  "Esra",
+  "Faiza",
+  "Gaelle",
+  "Hadiya",
+  "Halle",
+  "Iman",
+  "Ines",
+  "Irina",
+  "Jaya",
+  "Kaiulani",
+  "Kenia",
+  "Kinta",
+  "Liesl",
+  "Mariam",
+  "Marisa",
+  "Mireille",
+  "Nour",
+  "Nuala",
+  "Ottilie",
+  "Pauline",
+  "Ramona",
+  "Sanja",
+  "Sayuri",
+  "Selene",
+  "Shanti",
+  "Simone",
+  "Sunita",
+  "Tallulah",
+  "Tesfaye",
+  "Thea",
+  "Tove",
+  "Ulima",
+  "Vaishnavi",
+  "Wanza",
+  "Wynne",
+  "Yesenia",
+  "Yolanda",
+  "Zarina",
+  "Zelda",
+  "Abena",
+  "Abiola",
+  "Achola",
+  "Adanna",
+  "Adjoa",
+  "Adunni",
+  "Afia",
+  "Agnieszka",
+  "Ahmed",
+  "Aimee",
+  "Aisling",
+  "Ajay",
+  "Akosua",
+  "Alaska",
+  "Alder",
+  "Alejandra",
+  "Alemayehu",
+  "Alessia",
+  "Alexia",
+  "Alima",
+  "Alina",
+  "Aluna",
+  "Alvina",
+  "Amadea",
+  "Amaru",
+  "Ambika",
+  "Amparo",
+  "Anahi",
+  "Anastasia",
+  "Anezka",
+  "Angelica",
+  "Annika",
+  "Antonia",
+  "Anwen",
+  "Apinya",
+  "Aradhana",
+  "Aroha",
+  "Arshi",
+  "Artemis",
+  "Arwa",
+  "Asel",
+  "Asuka",
+  "Atalanta",
+  "Aubrey",
+  "Augusta",
+  "Aurora",
+  "Ayaan",
+  "Ayesha",
+  "Ayla",
+  "Aziza",
+  "Azadeh",
+  "Baya",
+  "Beata",
+  "Begum",
+  "Beshir",
+  "Bharati",
+  "Bibiana",
+  "Bina",
+  "Bisera",
+  "Blessing",
+  "Bodil",
+  "Bojana",
+  "Bridget",
+  "Caitlin",
+  "Camelia",
+  "Carmen",
+  "Carolina",
+  "Cerys",
+  "Chandni",
+  "Chayton",
+  "Chenoa",
+  "Chiamaka",
+  "Chinyere",
+  "Cielo",
+  "Clementine",
+  "Constanza",
+  "Dafne",
+  "Dalal",
+  "Dara",
+  "Darya",
+  "Davina",
+  "Dawn",
+  "Delia",
+  "Demetra",
+  "Dena",
+  "Dinah",
+  "Divya",
+  "Dolores",
+  "Domenica",
+  "Dominika",
+  "Dora",
+  "Dorcas",
+  "Edith",
+  "Edna",
+  "Eleni",
+  "Elin",
+  "Elowen",
+  "Elvi",
+  "Emanuela",
+  "Emeline",
+  "Ena",
+  "Esin",
+  "Estrella",
+  "Eulalia",
+  "Evelina",
+  "Farah",
+  "Fatma",
+  "Filippa",
+  "Florencia",
+  "Francesca",
+  "Galia",
+  "Garima",
+  "Gerda",
+  "Ghada",
+  "Gita",
+  "Golnar",
+  "Grazia",
+  "Gunilla",
+  "Gwen",
+  "Hadassah",
+  "Haidee",
+  "Hala",
+  "Hanae",
+  "Harriet",
+  "Hatice",
+  "Hedda",
+  "Heloisa",
+  "Henna",
+  "Hiba",
+  "Hina",
+  "Holly",
+  "Huda",
+  "Ifunanya",
+  "Ikram",
+  "Ilana",
+  "Ilona",
+  "Imke",
+  "Inez",
+  "Iona",
+  "Irmgard",
+  "Ismene",
+  "Ivanka",
+  "Iwona",
+  "Jamuna",
+  "Jessamine",
+  "Joelle",
+  "Jorunn",
+  "Josie",
+  "Justina",
+  "Kaeli",
+  "Kahlia",
+  "Kamila",
+  "Karina",
+  "Katarina",
+  "Kawira",
+  "Kehaulani",
+  "Keziah",
+  "Khalida",
+  "Kirsten",
+  "Kiyoko",
+  "Kokila",
+  "Kolina",
+  "Lalitha",
+  "Lamya",
+  "Lavender",
+  "Leah",
+  "Lerato",
+  "Leticia",
+  "Liberty",
+  "Lidia",
+  "Lihua",
+  "Lily",
+  "Lorelei",
+  "Loreto",
+  "Lucinda",
+  "Lulu",
+  "Lunara",
+  "Maja",
+  "Mariana",
+  "Marlene",
+  "Matilda",
+  "Maud",
+  "Mavis",
+  "Meharet",
+  "Melina",
+  "Mena",
+  "Mercy",
+  "Mia",
+  "Millicent",
+  "Minerva",
+  "Mireya",
+  "Modesta",
+  "Mojgan",
+  "Muriel",
+  "Mya",
+  "Nabila",
+  "Nadine",
+  "Nalini",
+  "Nandini"
 ];
 
-// storage/session-fork.ts
-import * as fs10 from "node:fs";
+// storage/names-lock.ts
+import * as fs5 from "node:fs";
+import * as path6 from "node:path";
+var LOCK_RETRY_INTERVAL_MS = 25;
+var LOCK_TIMEOUT_MS = 5e3;
+var LOCK_STALE_MS = 15e3;
+function lockDirFor(file) {
+  return `${file}.lock`;
+}
+async function sleep(ms) {
+  return new Promise((resolve13) => setTimeout(resolve13, ms));
+}
+async function acquireNamesLock(file) {
+  const lockDir = lockDirFor(file);
+  fs5.mkdirSync(path6.dirname(lockDir), { recursive: true });
+  const deadline = Date.now() + LOCK_TIMEOUT_MS;
+  while (true) {
+    try {
+      fs5.mkdirSync(lockDir);
+      return () => {
+        try {
+          fs5.rmdirSync(lockDir);
+        } catch {
+        }
+      };
+    } catch (err) {
+      if (!isRecord2(err) || err.code !== "EEXIST") {
+        throw new Error(
+          `Cannot create subagent name registry lock ${lockDir}: ${err instanceof Error ? err.message : err}`
+        );
+      }
+    }
+    try {
+      const stat = fs5.statSync(lockDir);
+      if (Date.now() - stat.mtimeMs > LOCK_STALE_MS) {
+        const graveyard = `${lockDir}.stale-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+        try {
+          fs5.renameSync(lockDir, graveyard);
+          const stolen = fs5.statSync(graveyard);
+          if (Date.now() - stolen.mtimeMs > LOCK_STALE_MS) {
+            fs5.rmSync(graveyard, { recursive: true, force: true });
+          } else {
+            try {
+              fs5.renameSync(graveyard, lockDir);
+            } catch {
+              fs5.rmSync(graveyard, { recursive: true, force: true });
+            }
+          }
+        } catch {
+        }
+      }
+    } catch {
+    }
+    if (Date.now() > deadline) {
+      throw new Error(`Timed out waiting for subagent name registry lock: ${lockDir}`);
+    }
+    await sleep(LOCK_RETRY_INTERVAL_MS);
+  }
+}
+
+// storage/names-registry.ts
+import * as fs7 from "node:fs";
+import * as path8 from "node:path";
+
+// storage/name-records.ts
+function emptyNamesRegistry() {
+  return { version: 1, counters: {}, agents: {} };
+}
+
+// storage/worker-stops.ts
+import * as fs6 from "node:fs";
+import { randomUUID as randomUUID2 } from "node:crypto";
+import * as path7 from "node:path";
+function persistWorkerStops(file, names, at = Date.now()) {
+  if (!file || !names.length) return;
+  const directory = `${file}.stops`;
+  fs6.mkdirSync(directory, { recursive: true, mode: 448 });
+  const id = `${at}-${randomUUID2()}`;
+  const candidate = path7.join(directory, `${id}.tmp`);
+  const destination = path7.join(directory, `${id}.json`);
+  const fd = fs6.openSync(candidate, "wx", 384);
+  try {
+    try {
+      fs6.writeFileSync(fd, JSON.stringify({ names: [...new Set(names)], at }));
+      fs6.fsyncSync(fd);
+    } finally {
+      fs6.closeSync(fd);
+    }
+    fs6.renameSync(candidate, destination);
+  } finally {
+    fs6.rmSync(candidate, { force: true });
+  }
+}
+function readWorkerStops(file) {
+  const stops = /* @__PURE__ */ new Map();
+  const directory = `${file}.stops`;
+  let filenames;
+  try {
+    filenames = fs6.readdirSync(directory);
+  } catch (error) {
+    if (isRecord2(error) && error.code === "ENOENT") return stops;
+    throw new Error(`Cannot read worker stop markers at ${directory}; automatic recovery is blocked.`);
+  }
+  for (const filename of filenames) {
+    if (!filename.endsWith(".json")) continue;
+    try {
+      const event = JSON.parse(fs6.readFileSync(path7.join(directory, filename), "utf8"));
+      if (!isRecord2(event) || typeof event.at !== "number" || !Number.isFinite(event.at) || !Array.isArray(event.names) || !event.names.every((name) => typeof name === "string"))
+        throw new Error("invalid stop marker");
+      for (const name of event.names) stops.set(name, Math.max(stops.get(name) ?? 0, event.at));
+    } catch {
+      throw new Error(
+        `Invalid worker stop marker at ${path7.join(directory, filename)}; automatic recovery is blocked.`
+      );
+    }
+  }
+  return stops;
+}
+
+// storage/names-registry.ts
+function isNameRecord(value) {
+  if (!isRecord2(value)) return false;
+  const strings2 = ["name", "agent", "task", "ownerSessionId", "sessionDir"];
+  if (!strings2.every((key) => typeof value[key] === "string") || typeof value.createdAt !== "number") return false;
+  if (!isRecord2(value.forks) || !Object.values(value.forks).every(
+    (fork) => isRecord2(fork) && typeof fork.sessionDir === "string" && typeof fork.createdAt === "number"
+  ))
+    return false;
+  if (value.activeResumes !== void 0 && (!isRecord2(value.activeResumes) || !Object.values(value.activeResumes).every(
+    (marker) => isRecord2(marker) && typeof marker.pid === "number" && typeof marker.at === "number"
+  )))
+    return false;
+  if (value.stoppedAt !== void 0 && (typeof value.stoppedAt !== "number" || !Number.isFinite(value.stoppedAt)))
+    return false;
+  if (value.budget !== void 0 && (!isRecord2(value.budget) || typeof value.budget.directory !== "string"))
+    return false;
+  if (value.tools !== void 0 && (!Array.isArray(value.tools) || !value.tools.every((tool) => typeof tool === "string")))
+    return false;
+  return ["model", "thinking", "intelligence", "lastResumePrompt"].every(
+    (key) => value[key] === void 0 || typeof value[key] === "string"
+  );
+}
+function isNamesRegistry(value) {
+  return isRecord2(value) && value.version === 1 && isRecord2(value.counters) && Object.values(value.counters).every((count) => typeof count === "number") && isRecord2(value.agents) && Object.values(value.agents).every(isNameRecord);
+}
+function readNamesRegistry(file) {
+  let raw;
+  try {
+    raw = fs7.readFileSync(file, "utf8");
+  } catch {
+    return emptyNamesRegistry();
+  }
+  const stops = readWorkerStops(file);
+  try {
+    const parsed = JSON.parse(raw);
+    if (isNamesRegistry(parsed)) {
+      for (const record3 of Object.values(parsed.agents)) {
+        const at = stops.get(record3.name);
+        if (at !== void 0) record3.stoppedAt = Math.max(record3.stoppedAt ?? 0, at);
+      }
+      return parsed;
+    }
+  } catch {
+  }
+  try {
+    const backup = `${file}.corrupt-${Date.now().toString(36)}`;
+    fs7.copyFileSync(file, backup);
+    console.warn(`[pi-subagent] Subagent name registry was corrupt; backed it up to ${backup} and starting fresh.`);
+  } catch {
+    console.warn("[pi-subagent] Subagent name registry was corrupt and could not be backed up; starting fresh.");
+  }
+  return emptyNamesRegistry();
+}
+function writeNamesRegistry(file, registry) {
+  fs7.mkdirSync(path8.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
+  fs7.writeFileSync(tmp, JSON.stringify(registry, null, 2), "utf8");
+  fs7.renameSync(tmp, file);
+}
+async function updateNamesRegistry(file, fn) {
+  const release = await acquireNamesLock(file);
+  try {
+    const registry = readNamesRegistry(file);
+    const result = fn(registry);
+    writeNamesRegistry(file, registry);
+    return result;
+  } finally {
+    release();
+  }
+}
+
+// storage/agent-directory.ts
+var AGENTS_DIR_ENV = "PI_SUBAGENT_AGENTS_DIR";
+var HEARTBEAT_MS = 3e4;
+var STALE_MS = 5 * 6e4;
+function agentsDirectory(settings) {
+  const configured = configuredEnv(AGENTS_DIR_ENV, settings);
+  if (configured) return path9.resolve(configured);
+  let user;
+  try {
+    user = os3.userInfo().username;
+  } catch {
+    user = String(process.getuid?.() ?? "user");
+  }
+  return path9.join(os3.tmpdir(), `pi-subagent-agents-${user.replace(/[^a-zA-Z0-9_.-]+/g, "_")}`);
+}
+var fileKey = (name) => encodeURIComponent(name.toLowerCase());
+var recordFile = (dir, name) => path9.join(dir, "agents", `${fileKey(name)}.json`);
+var inboxDir = (dir, name) => path9.join(dir, "inbox", fileKey(name));
+function writeAtomic(file, value) {
+  fs8.mkdirSync(path9.dirname(file), { recursive: true, mode: 448 });
+  const tmp = `${file}.tmp-${process.pid}-${randomUUID3()}`;
+  fs8.writeFileSync(tmp, JSON.stringify(value), { encoding: "utf8", mode: 384 });
+  fs8.renameSync(tmp, file);
+}
+function isPidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return isRecord2(err) && err.code === "EPERM";
+  }
+}
+function parseRecord(value) {
+  if (!isRecord2(value) || value.version !== 1) return void 0;
+  const { name, pid, sessionId, cwd, namesFile, status, startedAt, updatedAt } = value;
+  if (typeof name !== "string" || typeof sessionId !== "string" || typeof cwd !== "string") return void 0;
+  if (typeof pid !== "number" || typeof startedAt !== "number" || typeof updatedAt !== "number") return void 0;
+  if (status !== "running" && status !== "idle") return void 0;
+  if (namesFile !== void 0 && typeof namesFile !== "string") return void 0;
+  return { version: 1, name, pid, sessionId, cwd, namesFile, status, startedAt, updatedAt };
+}
+function readRecordFile(file) {
+  try {
+    return parseRecord(JSON.parse(fs8.readFileSync(file, "utf8")));
+  } catch {
+    return void 0;
+  }
+}
+var isLive = (record3, now) => now - record3.updatedAt < STALE_MS && isPidAlive(record3.pid);
+function listMainAgents(dir, now = Date.now()) {
+  let files;
+  try {
+    files = fs8.readdirSync(path9.join(dir, "agents")).filter((file) => file.endsWith(".json"));
+  } catch {
+    return [];
+  }
+  const live = [];
+  for (const file of files) {
+    const full = path9.join(dir, "agents", file);
+    const record3 = readRecordFile(full);
+    if (record3 && isLive(record3, now)) live.push(record3);
+    else if (!record3 || now - record3.updatedAt >= STALE_MS || !isPidAlive(record3.pid)) removeStale(dir, full);
+  }
+  return live.sort((a, b) => a.name.localeCompare(b.name));
+}
+function removeStale(dir, file) {
+  try {
+    fs8.rmSync(file, { force: true });
+    fs8.rmSync(path9.join(dir, "inbox", path9.basename(file, ".json")), { recursive: true, force: true });
+  } catch {
+  }
+}
+function findMainAgent(dir, name) {
+  const record3 = readRecordFile(recordFile(dir, name));
+  return record3 && isLive(record3, Date.now()) ? record3 : void 0;
+}
+async function withAgentNamesLock(dir, fn) {
+  fs8.mkdirSync(dir, { recursive: true, mode: 448 });
+  const release = await acquireNamesLock(path9.join(dir, "names"));
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+function takenAgentNames(dir, extraNamesFiles = []) {
+  const taken = /* @__PURE__ */ new Set();
+  const files = new Set(extraNamesFiles.filter((file) => !!file));
+  for (const record3 of listMainAgents(dir)) {
+    taken.add(record3.name.toLowerCase());
+    if (record3.namesFile) files.add(record3.namesFile);
+  }
+  for (const file of files) {
+    try {
+      if (!fs8.existsSync(file)) continue;
+      for (const name of Object.keys(readNamesRegistry(file).agents)) taken.add(name.toLowerCase());
+    } catch {
+    }
+  }
+  return taken;
+}
+async function claimMainAgentName(dir, request) {
+  return withAgentNamesLock(dir, () => {
+    const current = request.preferred ? findMainAgent(dir, request.preferred) : void 0;
+    const ownsPreferred = current?.sessionId === request.sessionId && current.pid === process.pid;
+    const taken = takenAgentNames(dir, [request.namesFile]);
+    let name;
+    if (request.preferred && (ownsPreferred || !taken.has(request.preferred.toLowerCase()))) name = request.preferred;
+    if (!name) {
+      const available = AGENT_NAMES.filter((candidate) => !taken.has(candidate.toLowerCase()));
+      if (available.length === 0)
+        throw new Error(`All ${AGENT_NAMES.length} agent names are held by live agents on this machine.`);
+      name = available[randomInt(available.length)];
+    }
+    const now = Date.now();
+    const record3 = {
+      version: 1,
+      name,
+      pid: process.pid,
+      sessionId: request.sessionId,
+      cwd: request.cwd,
+      ...request.namesFile ? { namesFile: request.namesFile } : {},
+      status: request.status,
+      startedAt: ownsPreferred && current ? current.startedAt : now,
+      updatedAt: now
+    };
+    writeAtomic(recordFile(dir, name), record3);
+    return record3;
+  });
+}
+function updateMainAgent(dir, record3) {
+  const current = readRecordFile(recordFile(dir, record3.name));
+  if (current && (current.pid !== record3.pid || current.sessionId !== record3.sessionId) && isLive(current, Date.now()))
+    return false;
+  record3.updatedAt = Date.now();
+  writeAtomic(recordFile(dir, record3.name), record3);
+  return true;
+}
+function releaseMainAgent(dir, record3) {
+  const file = recordFile(dir, record3.name);
+  const current = readRecordFile(file);
+  if (current && current.pid === record3.pid && current.sessionId === record3.sessionId) fs8.rmSync(file, { force: true });
+}
+var messageSequence = 0;
+function postExternalMessage(dir, to, message) {
+  const order = `${Date.now().toString(36).padStart(10, "0")}-${(messageSequence++).toString(36).padStart(8, "0")}`;
+  const file = path9.join(inboxDir(dir, to.name), `${order}-${randomUUID3()}.json`);
+  writeAtomic(file, { ...message, toSessionId: to.sessionId });
+  return file;
+}
+function parseMessage(value) {
+  if (!isRecord2(value)) return void 0;
+  const { from, fromCwd, toSessionId, message, sentAt } = value;
+  if (typeof from !== "string" || typeof fromCwd !== "string" || typeof toSessionId !== "string") return void 0;
+  if (typeof message !== "string" || typeof sentAt !== "number") return void 0;
+  return { from, fromCwd, toSessionId, message, sentAt };
+}
+function takeExternalMessages(dir, record3) {
+  const inbox = inboxDir(dir, record3.name);
+  let files;
+  try {
+    files = fs8.readdirSync(inbox).filter((file) => file.endsWith(".json")).sort();
+  } catch {
+    return [];
+  }
+  const messages = [];
+  for (const file of files) {
+    const full = path9.join(inbox, file);
+    let parsed;
+    try {
+      parsed = parseMessage(JSON.parse(fs8.readFileSync(full, "utf8")));
+      fs8.rmSync(full, { force: true });
+    } catch {
+      continue;
+    }
+    if (parsed?.toSessionId === record3.sessionId) messages.push(parsed);
+  }
+  return messages;
+}
+
+// extension/contracts.ts
+function isRecord3(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+// extension/async-jobs.ts
+import { randomUUID as randomUUID7 } from "node:crypto";
+
+// types/contracts.ts
+var SUBAGENT_TOOL_NAME = "subagents";
+var RESUME_SUBAGENTS_TOOL_NAME = "resume_subagents";
+var MESSAGE_AGENT_TOOL_NAME = "message_agent";
+var LEGACY_MESSAGE_SUBAGENT_TOOL_NAME = "message_subagent";
+var STOP_SUBAGENT_TOOL_NAME = "stop_subagent";
+var DISCOVER_EXTERNAL_AGENTS_TOOL_NAME = "discover_external_agents";
+var SUBAGENT_COMPLETION_TYPE = "subagent_completion";
+var SUBAGENT_MESSAGE_TYPE = "subagent_message";
+function isSubagentLaunchToolName(name) {
+  return name === SUBAGENT_TOOL_NAME || name === "subagent";
+}
+function isSubagentToolName(name) {
+  return isSubagentLaunchToolName(name) || name === RESUME_SUBAGENTS_TOOL_NAME || name === MESSAGE_AGENT_TOOL_NAME || name === LEGACY_MESSAGE_SUBAGENT_TOOL_NAME || name === STOP_SUBAGENT_TOOL_NAME;
+}
+var DEFAULT_DELEGATION_MODE = "spawn";
+var MAX_LIVE_LOG_ENTRIES = 6;
+
+// types/outcomes.ts
+var INCOMPLETE_STOP_REASONS = /* @__PURE__ */ new Set(["error", "aborted", "length", "incomplete", "max_tokens"]);
+function isResultError(r) {
+  return r.exitCode > 0 || INCOMPLETE_STOP_REASONS.has(r.stopReason ?? "");
+}
+function isResultSuccess(r) {
+  return r.exitCode === 0 && !isResultError(r);
+}
+function subagentDetailsHaveErrors(value) {
+  return isSubagentDetails(value) && value.results.some((result) => isResultError(result));
+}
+function isSubagentDetails(value) {
+  if (!value || typeof value !== "object") return false;
+  const maybe = value;
+  return (maybe.mode === "single" || maybe.mode === "parallel") && maybe.delegationMode === "spawn" && Array.isArray(maybe.results);
+}
+
+// types/records.ts
+function isRecord4(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function recordArray(value) {
+  return Array.isArray(value) ? value.filter(isRecord4) : [];
+}
+
+// types/messages.ts
+function asyncJobId(details) {
+  const id = Reflect.get(details, "asyncJobId");
+  return typeof id === "string" ? id : void 0;
+}
+function subagentExecutionId(result) {
+  if (!result.sessionDir || result.startedAt === void 0) return void 0;
+  return JSON.stringify([result.sessionDir, result.startedAt]);
+}
+function extractToolCalls(messages) {
+  const counts = {};
+  for (const msg of recordArray(messages)) {
+    if (msg.role !== "assistant") continue;
+    for (const part of recordArray(msg.content)) {
+      if (part.type !== "toolCall") continue;
+      const name = typeof part.name === "string" ? part.name : "unknown";
+      counts[name] = (counts[name] ?? 0) + 1;
+    }
+  }
+  return counts;
+}
+var finalOutputs = /* @__PURE__ */ new WeakMap();
+function getFinalOutput(messages, fallback) {
+  if (!Array.isArray(messages)) return fallback ?? "";
+  const history = messages;
+  const cached = finalOutputs.get(history);
+  const appended = cached && cached.length <= history.length && (cached.length === 0 || history[cached.length - 1] === cached.last);
+  let output = appended ? cached.output : void 0;
+  search: for (let i = history.length - 1; i >= (appended ? cached.length : 0); i--) {
+    const msg = history[i];
+    if (isRecord4(msg) && msg.role === "assistant" && Array.isArray(msg.content)) {
+      for (let j = msg.content.length - 1; j >= 0; j--) {
+        const part = msg.content[j];
+        if (!isRecord4(part)) continue;
+        if (part.type === "text" && typeof part.text === "string") {
+          output = part.text;
+          break search;
+        }
+      }
+    }
+  }
+  finalOutputs.set(history, { length: history.length, last: history[history.length - 1], output });
+  return output ?? fallback ?? "";
+}
+function getDisplayItems(messages) {
+  const items = [];
+  for (const msg of recordArray(messages)) {
+    if (msg.role === "assistant" && Array.isArray(msg.content)) {
+      for (const part of recordArray(msg.content)) {
+        if (part?.type === "text" && typeof part.text === "string") {
+          items.push({ type: "text", text: part.text });
+        } else if (part?.type === "toolCall" && typeof part.name === "string") {
+          items.push({
+            type: "toolCall",
+            name: part.name,
+            args: isRecord4(part.arguments) ? part.arguments : {}
+          });
+        }
+      }
+    }
+  }
+  return items;
+}
+function batchUsageSummary(results) {
+  const total = emptyUsageSummary();
+  const ids = /* @__PURE__ */ new Set();
+  for (const result of results) {
+    const summary2 = buildUsageSummary([result]);
+    let overlap = 0;
+    for (const id of new Set(summary2.subagentIds ?? [])) {
+      if (ids.has(id)) overlap++;
+      else ids.add(id);
+    }
+    total.subagentCount += Math.max(0, summary2.subagentCount - overlap);
+    for (const key of [
+      "inputTokens",
+      "outputTokens",
+      "cacheReadTokens",
+      "cacheWriteTokens",
+      "costUsd",
+      "turns"
+    ]) {
+      total[key] += summary2[key];
+    }
+  }
+  if (ids.size) total.subagentIds = [...ids];
+  return total;
+}
+function getNestedSubagentResults(messages) {
+  const history = recordArray(messages);
+  const results = [];
+  const launches = /* @__PURE__ */ new Map();
+  for (const msg of history) {
+    if (msg.role !== "toolResult" || !isSubagentToolName(msg.toolName) || !isSubagentDetails(msg.details)) continue;
+    const nested = {
+      details: msg.details,
+      isError: Boolean(msg.isError),
+      toolCallId: typeof msg.toolCallId === "string" ? msg.toolCallId : ""
+    };
+    results.push(nested);
+    if (nested.toolCallId) launches.set(nested.toolCallId, nested);
+  }
+  const changed = /* @__PURE__ */ new Map();
+  const successful = /* @__PURE__ */ new Map();
+  const recoveryKey = (result, exact) => JSON.stringify([result.sessionDir, result.task, ...exact ? [result.startedAt] : []]);
+  for (const msg of history) {
+    if (msg.role !== "custom" || msg.customType !== "subagent_completion" || !isSubagentDetails(msg.details)) continue;
+    for (const result of msg.details.results) {
+      if (result.sessionDir && result.exitCode === 0 && !isResultError(result)) {
+        successful.set(recoveryKey(result, false), result);
+        successful.set(recoveryKey(result, true), result);
+      }
+    }
+    const jobId = asyncJobId(msg.details);
+    const launch = jobId ? launches.get(jobId) : void 0;
+    const taskIndex = Reflect.get(msg.details, "asyncTaskIndex");
+    if (launch && Number.isInteger(taskIndex) && taskIndex >= 0 && taskIndex < launch.details.results.length && msg.details.results.length === 1) {
+      let merged = changed.get(launch);
+      if (!merged) changed.set(launch, merged = [...launch.details.results]);
+      merged[taskIndex] = msg.details.results[0];
+    } else {
+      results.push({ details: msg.details, isError: Boolean(msg.isError), toolCallId: jobId ?? "" });
+    }
+  }
+  for (const launch of launches.values()) {
+    if (!asyncJobId(launch.details)) continue;
+    const current = changed.get(launch) ?? launch.details.results;
+    const merged = current.map((result) => {
+      if (!result.sessionDir || result.exitCode !== -1 && !isResultError(result)) return result;
+      return successful.get(recoveryKey(result, result.startedAt !== void 0)) ?? result;
+    });
+    if (changed.has(launch) || merged.some((result, index) => result !== current[index])) changed.set(launch, merged);
+  }
+  for (const [launch, merged] of changed) {
+    const usageSummary = batchUsageSummary(merged);
+    launch.details = {
+      ...launch.details,
+      results: merged,
+      usageSummary,
+      aggregatedUsage: usageSummaryToUsageStats(usageSummary)
+    };
+    launch.isError = merged.some(isResultError);
+  }
+  const seen = /* @__PURE__ */ new Set();
+  for (const nested of results) {
+    const unique = nested.details.results.filter((result) => {
+      if (!isRecord4(result)) return true;
+      const id = result.exitCode !== -1 ? subagentExecutionId(result) : void 0;
+      if (!id) return true;
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+    if (unique.length !== nested.details.results.length) {
+      nested.details = { ...nested.details, usageSummary: batchUsageSummary(unique) };
+    }
+  }
+  return results;
+}
+
+// types/usage.ts
+function emptyUsage() {
+  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 };
+}
+function aggregateUsage(results) {
+  const total = emptyUsage();
+  for (const r of results) {
+    addUsage(total, r.usage ?? emptyUsage());
+  }
+  return total;
+}
+function addUsage(total, delta) {
+  total.input += delta.input;
+  total.output += delta.output;
+  total.cacheRead += delta.cacheRead;
+  total.cacheWrite += delta.cacheWrite;
+  total.cost += delta.cost;
+  total.turns += delta.turns;
+}
+function mergeToolCalls(target, source) {
+  for (const [name, count] of Object.entries(source)) {
+    target[name] = (target[name] ?? 0) + count;
+  }
+}
+function emptyUsageSummary() {
+  return {
+    subagentCount: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    costUsd: 0,
+    turns: 0
+  };
+}
+function addUsageSummary(total, delta) {
+  const known = new Set(total.subagentIds ?? []);
+  const incoming = new Set(delta.subagentIds ?? []);
+  const overlap = [...incoming].filter((id) => known.has(id)).length;
+  total.subagentCount += Math.max(0, delta.subagentCount - overlap);
+  if (incoming.size) total.subagentIds = [.../* @__PURE__ */ new Set([...known, ...incoming])];
+  total.inputTokens += delta.inputTokens;
+  total.outputTokens += delta.outputTokens;
+  total.cacheReadTokens += delta.cacheReadTokens;
+  total.cacheWriteTokens += delta.cacheWriteTokens;
+  total.costUsd += delta.costUsd;
+  total.turns += delta.turns;
+}
+function subagentIdentity(result) {
+  if (result.name) return `name:${result.name.toLowerCase()}`;
+  if (result.budget?.directory) return `budget:${result.budget.directory}`;
+  if (result.sessionDir) return `session:${result.sessionDir}`;
+  if (result.sessionId) return `session-id:${result.sessionId}`;
+  return void 0;
+}
+function withSubagentIdentities(summary2, results) {
+  const ids = new Set(summary2.subagentIds ?? []);
+  const visit = (result) => {
+    const id = subagentIdentity(result);
+    if (id) ids.add(id);
+    for (const saved of [result.subtreeUsageSummary, result.priorDescendantUsageSummary]) {
+      for (const id2 of saved?.subagentIds ?? []) ids.add(id2);
+    }
+    for (const nested of getNestedSubagentResults(result.messages ?? [])) {
+      for (const id2 of nested.details.usageSummary?.subagentIds ?? []) ids.add(id2);
+      nested.details.results.forEach(visit);
+    }
+  };
+  results.forEach(visit);
+  return ids.size ? { ...summary2, subagentIds: [...ids], subagentCount: Math.max(summary2.subagentCount, ids.size) } : summary2;
+}
+function usageSummaryFromUsage(usage2, identity2) {
+  return {
+    subagentCount: 1,
+    ...identity2 ? { subagentIds: [identity2] } : {},
+    inputTokens: usage2?.input ?? 0,
+    outputTokens: usage2?.output ?? 0,
+    cacheReadTokens: usage2?.cacheRead ?? 0,
+    cacheWriteTokens: usage2?.cacheWrite ?? 0,
+    costUsd: usage2?.cost ?? 0,
+    turns: usage2?.turns ?? 0
+  };
+}
+function buildUsageSummary(results) {
+  const total = emptyUsageSummary();
+  for (const result of results) {
+    if (result.subtreeUsageSummary) {
+      addUsageSummary(total, withSubagentIdentities(result.subtreeUsageSummary, [result]));
+      continue;
+    }
+    addUsageSummary(total, usageSummaryFromUsage(result.usage, subagentIdentity(result)));
+    if (result.priorDescendantUsageSummary) {
+      addUsageSummary(total, result.priorDescendantUsageSummary);
+    }
+    for (const nested of getNestedSubagentResults(result.messages ?? [])) {
+      addUsageSummary(
+        total,
+        nested.details.usageSummary ? withSubagentIdentities(nested.details.usageSummary, nested.details.results) : buildUsageSummary(nested.details.results)
+      );
+    }
+  }
+  return total;
+}
+function usageSummaryToUsageStats(summary2) {
+  if (!summary2) return void 0;
+  return {
+    input: summary2.inputTokens,
+    output: summary2.outputTokens,
+    cacheRead: summary2.cacheReadTokens,
+    cacheWrite: summary2.cacheWriteTokens,
+    cost: summary2.costUsd,
+    contextTokens: 0,
+    turns: summary2.turns
+  };
+}
+
+// types/details.ts
+function hideProperties(target, keys) {
+  for (const key of keys) {
+    Object.defineProperty(target, key, {
+      value: target[key],
+      enumerable: false,
+      writable: false,
+      configurable: false
+    });
+  }
+}
+function buildUsageTreeNode(result) {
+  const messages = result.messages ?? [];
+  const children = [];
+  for (const nested of getNestedSubagentResults(messages)) {
+    for (const nestedResult of nested.details.results) {
+      children.push(buildUsageTreeNode(nestedResult));
+    }
+  }
+  const ownUsage = result.usage ?? emptyUsage();
+  const ownToolCalls = result.toolCalls ?? extractToolCalls(messages);
+  const aggregatedUsage = emptyUsage();
+  addUsage(aggregatedUsage, ownUsage);
+  const priorDescendantUsage2 = usageSummaryToUsageStats(result.priorDescendantUsageSummary);
+  if (priorDescendantUsage2) addUsage(aggregatedUsage, priorDescendantUsage2);
+  for (const child of children) addUsage(aggregatedUsage, child.aggregatedUsage);
+  const aggregatedToolCalls = { ...ownToolCalls };
+  for (const child of children) mergeToolCalls(aggregatedToolCalls, child.aggregatedToolCalls);
+  return {
+    agent: result.agent,
+    task: result.task,
+    ownUsage,
+    ownToolCalls,
+    aggregatedUsage,
+    aggregatedToolCalls,
+    children
+  };
+}
+function compactSingleResultForDurableDetails(result) {
+  const ref = {
+    messages: [],
+    stderr: "",
+    turnInProgress: false,
+    liveLog: [],
+    stderrTruncatedChars: result.stderrTruncatedChars ?? Math.max(0, result.stderr?.length ?? 0),
+    agent: result.agent,
+    agentSource: result.agentSource,
+    task: result.task,
+    exitCode: result.exitCode,
+    usage: result.usage ?? emptyUsage(),
+    toolCalls: result.toolCalls ?? {},
+    completedTurns: result.completedTurns ?? 0,
+    finalOutput: result.finalOutput ?? getFinalOutput(result.messages ?? []),
+    subtreeUsageSummary: result.subtreeUsageSummary ? withSubagentIdentities(result.subtreeUsageSummary, [result]) : buildUsageSummary([result]),
+    ...result.name !== void 0 ? { name: result.name } : {},
+    ...result.intelligence !== void 0 ? { intelligence: result.intelligence } : {},
+    ...result.startedAt !== void 0 ? { startedAt: result.startedAt } : {},
+    ...result.submittedAt !== void 0 ? { submittedAt: result.submittedAt } : {},
+    ...result.lastActionAt !== void 0 ? { lastActionAt: result.lastActionAt } : {},
+    ...result.stopReason !== void 0 ? { stopReason: result.stopReason } : {},
+    ...result.errorMessage !== void 0 ? { errorMessage: result.errorMessage } : {},
+    ...result.model !== void 0 ? { model: result.model } : {},
+    ...result.thinking !== void 0 ? { thinking: result.thinking } : {},
+    ...result.sessionDir !== void 0 ? { sessionDir: result.sessionDir } : {},
+    ...result.budget !== void 0 ? { budget: result.budget } : {},
+    ...result.sessionId !== void 0 ? { sessionId: result.sessionId } : {}
+  };
+  hideProperties(ref, [
+    "messages",
+    "stderr",
+    "stderrTruncatedChars",
+    "turnInProgress",
+    "liveLog",
+    "liveNestedSubagents",
+    "priorDescendantUsageSummary"
+  ]);
+  return ref;
+}
+function aggregateDetailsFromUsageTree(mode, delegationMode, projectAgentsDir, results, usageTree) {
+  const aggregatedUsage = emptyUsage();
+  const aggregatedToolCalls = {};
+  for (const node of usageTree) {
+    addUsage(aggregatedUsage, node.aggregatedUsage);
+    mergeToolCalls(aggregatedToolCalls, node.aggregatedToolCalls);
+  }
+  return {
+    mode,
+    delegationMode,
+    projectAgentsDir,
+    results,
+    aggregatedUsage,
+    aggregatedToolCalls,
+    usageTree
+  };
+}
+function buildLiveSubagentDetails(mode, delegationMode, projectAgentsDir, results) {
+  return aggregateDetailsFromUsageTree(
+    mode,
+    delegationMode,
+    projectAgentsDir,
+    results,
+    results.map(buildUsageTreeNode)
+  );
+}
+function buildSubagentDetails(mode, delegationMode, projectAgentsDir, results) {
+  const durableResults = results.map(compactSingleResultForDurableDetails);
+  const usageTree = results.map(buildUsageTreeNode);
+  const aggregate = aggregateDetailsFromUsageTree(mode, delegationMode, projectAgentsDir, results, usageTree);
+  const details = {
+    aggregatedUsage: aggregate.aggregatedUsage,
+    aggregatedToolCalls: aggregate.aggregatedToolCalls,
+    usageTree: [],
+    schemaVersion: 3,
+    mode,
+    delegationMode,
+    projectAgentsDir,
+    results: durableResults,
+    usageSummary: buildUsageSummary(results)
+  };
+  hideProperties(details, ["aggregatedUsage", "aggregatedToolCalls", "usageTree"]);
+  return details;
+}
+
+// extension/runtime.ts
+import { truncateToWidth } from "@earendil-works/pi-tui";
+import * as path16 from "node:path";
+
+// resume.ts
 import * as path12 from "node:path";
+
+// agents.ts
+import { getAgentDir as getAgentDir4, parseFrontmatter } from "@earendil-works/pi-coding-agent";
+import * as fs9 from "node:fs";
+import * as path10 from "node:path";
+var DEFAULT_AGENT = {
+  name: "",
+  description: "",
+  systemPrompt: "",
+  source: "default",
+  filePath: ""
+};
+function isDirectory(p) {
+  try {
+    return fs9.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+function findNearestProjectAgentsDir(cwd) {
+  let dir = cwd;
+  while (true) {
+    const candidate = path10.join(dir, ".pi", "agents");
+    if (isDirectory(candidate)) return candidate;
+    const parent = path10.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+function parseLayerSetting(value, field, filePath) {
+  if (value === void 0) return true;
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === "enabled") return true;
+    if (normalized === "disabled") return false;
+    if (normalized === "only") return "only";
+  }
+  console.warn(`[pi-subagent] Ignoring invalid ${field} field in "${filePath}". Expected enabled, disabled, or only.`);
+  return true;
+}
+function parseNumberedLayers(frontmatter, filePath) {
+  const rules = [];
+  for (const [field, value] of Object.entries(frontmatter)) {
+    if (!field.startsWith("nth-layer")) continue;
+    const match = /^nth-layer\(([^)]+)\)$/.exec(field);
+    const parts = match?.[1].split(",").map((part) => part.trim());
+    if (!parts || !parts.every((part) => /^-?\d+$/.test(part) && Number.isSafeInteger(Number(part)) && Number(part) !== 0)) {
+      console.warn(
+        `[pi-subagent] Ignoring invalid layer selector "${field}" in "${filePath}". Use nonzero integers, for example nth-layer(1,2,-1).`
+      );
+      continue;
+    }
+    rules.push({ layers: [...new Set(parts.map(Number))], setting: parseLayerSetting(value, field, filePath) });
+  }
+  return rules;
+}
+function parseAgentFile(filePath, source) {
+  let content;
+  try {
+    content = fs9.readFileSync(filePath, "utf-8");
+  } catch {
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = parseFrontmatter(content);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.warn(`[pi-subagent] Skipping invalid agent file "${filePath}": ${message}`);
+    return null;
+  }
+  const frontmatter = parsed.frontmatter ?? {};
+  const body = parsed.body ?? "";
+  const name = typeof frontmatter.name === "string" ? frontmatter.name.trim() : "";
+  const description = typeof frontmatter.description === "string" ? frontmatter.description.trim() : "";
+  if (!name || !description) return null;
+  let tools;
+  const rawTools = typeof frontmatter.tools === "string" ? frontmatter.tools.split(",") : frontmatter.tools;
+  if (Array.isArray(rawTools)) {
+    const parsedTools = rawTools.filter((tool) => typeof tool === "string").map((tool) => tool.trim()).filter(Boolean);
+    if (parsedTools.length > 0) tools = parsedTools;
+  } else if (frontmatter.tools !== void 0) {
+    console.warn(
+      `[pi-subagent] Ignoring invalid tools field in "${filePath}". Expected a comma-separated string or string array.`
+    );
+  }
+  return {
+    name,
+    description,
+    tools,
+    model: typeof frontmatter.model === "string" ? frontmatter.model : void 0,
+    thinking: typeof frontmatter.thinking === "string" ? frontmatter.thinking : void 0,
+    firstLayer: parseLayerSetting(frontmatter["first-layer"], "first-layer", filePath),
+    secondLayer: parseLayerSetting(frontmatter["second-layer"], "second-layer", filePath),
+    lastLayer: parseLayerSetting(frontmatter["last-layer"], "last-layer", filePath),
+    layerRules: parseNumberedLayers(frontmatter, filePath),
+    systemPrompt: body,
+    source,
+    filePath
+  };
+}
+function loadAgentsFromDir(dir, source) {
+  if (!fs9.existsSync(dir)) return [];
+  let entries;
+  try {
+    entries = fs9.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+  const agents = [];
+  for (const entry of entries) {
+    if (!entry.name.endsWith(".md")) continue;
+    if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+    const agent = parseAgentFile(path10.join(dir, entry.name), source);
+    if (agent) agents.push(agent);
+  }
+  return agents;
+}
+function dedupeAgents(...layers) {
+  const agentMap = /* @__PURE__ */ new Map();
+  for (const agents of layers) {
+    for (const agent of agents) agentMap.set(agent.name, agent);
+  }
+  return Array.from(agentMap.values());
+}
+function isAgentEnabledAtLayer(agent, targetDepth, maxDepth) {
+  if (!Number.isInteger(targetDepth) || !Number.isInteger(maxDepth) || targetDepth < 1 || targetDepth > maxDepth)
+    return false;
+  const rules = [
+    { layers: [1], setting: agent.firstLayer ?? true },
+    { layers: [2], setting: agent.secondLayer ?? true },
+    { layers: [-1], setting: agent.lastLayer ?? true },
+    ...agent.layerRules ?? []
+  ];
+  let hasOnly = false;
+  let matchesOnly = false;
+  for (const { layers, setting } of rules) {
+    const matches = layers.some((layer) => (layer < 0 ? maxDepth + layer + 1 : layer) === targetDepth);
+    if (setting === false && matches) return false;
+    if (setting === "only") {
+      hasOnly = true;
+      if (matches) matchesOnly = true;
+    }
+  }
+  return !hasOnly || matchesOnly;
+}
+function filterAdvertisedAgents(agents, targetDepth, maxDepth, delegationStack, preventCycles) {
+  const blocked = preventCycles ? new Set(delegationStack) : null;
+  return agents.filter((agent) => isAgentEnabledAtLayer(agent, targetDepth, maxDepth) && !blocked?.has(agent.name));
+}
+function discoverAgents(cwd, scope, _settings) {
+  const userDir = path10.join(getAgentDir4(), "agents");
+  const projectAgentsDir = findNearestProjectAgentsDir(cwd);
+  const userAgents = loadAgentsFromDir(userDir, "user");
+  const projectAgents = projectAgentsDir ? loadAgentsFromDir(projectAgentsDir, "project") : [];
+  if (scope === "user") return { agents: dedupeAgents(userAgents), projectAgentsDir };
+  if (scope === "project") return { agents: dedupeAgents(projectAgents), projectAgentsDir };
+  return { agents: dedupeAgents(userAgents, projectAgents), projectAgentsDir };
+}
+
+// storage/names-identity.ts
+import * as fs10 from "node:fs";
+import * as path11 from "node:path";
+var SUBAGENT_NAMES_FILE_ENV = "PI_SUBAGENT_NAMES_FILE";
+var SUBAGENT_NAMES_CUSTOM_TYPE = "pi-subagent-names";
+function registryHasAgents(file) {
+  try {
+    const parsed = JSON.parse(fs10.readFileSync(file, "utf8"));
+    return isRecord2(parsed) && isRecord2(parsed.agents) && Object.keys(parsed.agents).length > 0;
+  } catch {
+    return false;
+  }
+}
+function findPersistedNamesIdentity(entries) {
+  if (!Array.isArray(entries)) return void 0;
+  const candidates = [];
+  for (const entry of entries) {
+    if (!isRecord2(entry) || entry.type !== "custom" || entry.customType !== SUBAGENT_NAMES_CUSTOM_TYPE) continue;
+    const data = entry.data;
+    if (isRecord2(data) && typeof data.namesFile === "string" && typeof data.ownerId === "string") {
+      candidates.push({ namesFile: data.namesFile, ownerId: data.ownerId });
+    }
+  }
+  if (candidates.length === 0) return void 0;
+  if (candidates.length === 1) return candidates[0];
+  const reversed = [...candidates].reverse();
+  return reversed.find((candidate) => registryHasAgents(candidate.namesFile)) ?? reversed.find((candidate) => {
+    try {
+      return fs10.existsSync(candidate.namesFile);
+    } catch {
+      return false;
+    }
+  }) ?? reversed[0];
+}
+function readSessionHeader(sessionFilePath) {
+  try {
+    const fd = fs10.openSync(sessionFilePath, "r");
+    try {
+      const buf = Buffer.alloc(64 * 1024);
+      const bytes = fs10.readSync(fd, buf, 0, buf.length, 0);
+      const firstLine = buf.toString("utf8", 0, bytes).split("\n")[0];
+      const parsed = JSON.parse(firstLine);
+      return isRecord2(parsed) && parsed.type === "session" ? parsed : void 0;
+    } finally {
+      fs10.closeSync(fd);
+    }
+  } catch {
+    return void 0;
+  }
+}
+var ANCESTOR_WALK_LIMIT = 20;
+function findAncestorNamesFile(sessionRoot, currentSessionId, currentHeader) {
+  let id = currentSessionId;
+  let header = isRecord2(currentHeader) ? currentHeader : void 0;
+  for (let depth = 0; depth < ANCESTOR_WALK_LIMIT && id; depth++) {
+    const candidate = path11.join(sessionRoot, sanitizePathComponent(id), "subagent-names.json");
+    try {
+      if (fs10.existsSync(candidate)) return { namesFile: candidate, ownerId: id };
+    } catch {
+    }
+    const parentPath = header?.parentSession;
+    if (typeof parentPath !== "string" || parentPath.length === 0) return void 0;
+    header = readSessionHeader(parentPath);
+    id = typeof header?.id === "string" ? header.id : void 0;
+  }
+  return void 0;
+}
+var INHERITED_NAMES_FILE = process.env[SUBAGENT_NAMES_FILE_ENV];
+function getInheritedNamesFile() {
+  return INHERITED_NAMES_FILE;
+}
+function getNamesFilePath(sessionRoot, topLevelSessionId, inherited = INHERITED_NAMES_FILE) {
+  if (inherited) return inherited;
+  return path11.join(sessionRoot, sanitizePathComponent(topLevelSessionId), "subagent-names.json");
+}
+
+// storage/stopped-workers.ts
+async function markStoppedNames(file, names, at = Date.now()) {
+  persistWorkerStops(file, names, at);
+}
+function excludeStoppedWorkers(plans, entries, calls) {
+  const stops = /* @__PURE__ */ new Map();
+  entries.forEach((entry, order) => {
+    if (entry.type !== "message") return;
+    const message = entry.message;
+    if (message.role !== "toolResult" || message.toolName !== "stop_subagent" || !isRecord2(message.details)) return;
+    const stoppedNames = message.details.stoppedNames;
+    if (Array.isArray(stoppedNames)) {
+      for (const name of stoppedNames) if (typeof name === "string") stops.set(name, order);
+    }
+    const statuses = message.details.statuses;
+    if (!Array.isArray(statuses)) return;
+    for (const status of statuses) {
+      if (isRecord2(status) && typeof status.name === "string" && ["stopped", "canceled"].includes(String(status.status)))
+        stops.set(status.name, order);
+    }
+  });
+  const file = findPersistedNamesIdentity(entries)?.namesFile ?? getInheritedNamesFile();
+  const records = file ? readNamesRegistry(file).agents : {};
+  const persisted = file ? readWorkerStops(file) : /* @__PURE__ */ new Map();
+  if (!stops.size && !persisted.size && !Object.values(records).some((record3) => record3.stoppedAt !== void 0))
+    return plans;
+  return plans.flatMap((plan) => {
+    const order = calls.get(plan.previousToolCallId)?.order ?? Infinity;
+    const keep = plan.tasks.map((_task, index) => {
+      const result = plan.details?.results[index];
+      const name = result?.name;
+      if (!name) return true;
+      if ((stops.get(name) ?? -1) > order) return false;
+      const stoppedAt = persisted.get(name) ?? records[name]?.stoppedAt;
+      return stoppedAt === void 0 || (result?.startedAt ?? records[name]?.createdAt ?? 0) > stoppedAt;
+    });
+    if (keep.every(Boolean)) return [plan];
+    if (!keep.some(Boolean)) return [];
+    return [
+      {
+        ...plan,
+        tasks: plan.tasks.filter((_task, index) => keep[index]),
+        taskIndexes: (plan.taskIndexes ?? plan.tasks.map((_task, index) => index)).filter(
+          (_slot, index) => keep[index]
+        ),
+        details: plan.details ? { ...plan.details, results: plan.details.results.filter((_result, index) => keep[index]) } : void 0
+      }
+    ];
+  });
+}
+
+// resume.ts
+import { getAgentDir as getAgentDir5 } from "@earendil-works/pi-coding-agent";
+
+// resume-tail.ts
+function getMessageText(message) {
+  const content = isRecord2(message) ? message.content : void 0;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((part) => isRecord2(part) && part.type === "text" && typeof part.text === "string" ? part.text : "").join("");
+}
+function messageHasToolCall(message) {
+  return isRecord2(message) && Array.isArray(message.content) && message.content.some((part) => isRecord2(part) && part.type === "toolCall");
+}
+function isIgnorableTrailingAbortMessage(entry) {
+  if (!isRecord2(entry) || entry.type !== "message") return true;
+  const message = entry.message;
+  if (!isRecord2(message)) return true;
+  return message.role === "assistant" && (message.stopReason === "aborted" || message.stopReason === "error") && getMessageText(message).trim().length === 0 && !messageHasToolCall(message);
+}
+function isResumePromptEntry(entry) {
+  if (!isRecord2(entry) || entry.type !== "message") return false;
+  const message = entry.message;
+  if (!isRecord2(message) || message.role !== "user") return false;
+  return /^Resuming \d+ subagents\.\.\.$/.test(getMessageText(message).trim());
+}
+function isSyntheticResumeModelChange(entry) {
+  return isRecord2(entry) && entry.type === "model_change" && entry.provider === RESUME_PROVIDER;
+}
+function isFailedResumeAttemptTail(entries, start) {
+  let sawSyntheticModel = false;
+  let sawResumePrompt = false;
+  let sawFailure = false;
+  for (let i = start; i < entries.length; i++) {
+    const entry = entries[i];
+    if (isSyntheticResumeModelChange(entry)) {
+      sawSyntheticModel = true;
+      continue;
+    }
+    if (entry?.type === "thinking_level_change") continue;
+    if (isResumePromptEntry(entry)) {
+      if (!sawSyntheticModel) return false;
+      sawResumePrompt = true;
+      continue;
+    }
+    if (isIgnorableTrailingAbortMessage(entry)) {
+      if (entry?.type === "message" && sawResumePrompt) sawFailure = true;
+      continue;
+    }
+    return false;
+  }
+  return sawSyntheticModel && sawResumePrompt && sawFailure;
+}
+function hasOnlyIgnorableTrailingEntries(entries, activityOrder) {
+  const start = activityOrder + 1;
+  for (let i = start; i < entries.length; i++) {
+    if (!isIgnorableTrailingAbortMessage(entries[i])) return isFailedResumeAttemptTail(entries, start);
+  }
+  return true;
+}
+
+// storage/session-entries.ts
+function sessionEntryMessage(entry) {
+  if (!isRecord2(entry)) return void 0;
+  if (entry.type === "message") return isRecord2(entry.message) ? entry.message : void 0;
+  if (entry.type !== "custom_message" || typeof entry.customType !== "string") return void 0;
+  const timestamp = typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : entry.timestamp;
+  return {
+    role: "custom",
+    customType: entry.customType,
+    content: entry.content ?? [],
+    display: entry.display,
+    details: entry.details,
+    timestamp
+  };
+}
+function sessionEntryMessages(entries) {
+  return entries.flatMap((entry) => {
+    const message = sessionEntryMessage(entry);
+    return message ? [message] : [];
+  });
+}
+
+// resume-slots.ts
+function workerKeys(result) {
+  const keys = [];
+  if (result.sessionDir) keys.push(`dir:${result.sessionDir}`);
+  if (result.name) keys.push(`name:${result.name}`);
+  return keys;
+}
+var jobKey = (jobId, index) => JSON.stringify([jobId, index]);
+function findPendingAsyncPlans(entries, launches) {
+  const slots = [];
+  const byKey = /* @__PURE__ */ new Map();
+  const byJob = /* @__PURE__ */ new Map();
+  for (const launch of launches) {
+    launch.details.results.forEach((result, index) => {
+      const keys = workerKeys(result);
+      let slot = keys.map((key) => byKey.get(key)).find((candidate) => candidate !== void 0);
+      if (slot) {
+        Object.assign(slot, { result, order: launch.order, jobId: launch.toolCallId, jobIndex: index });
+      } else if (launch.tasks[index]) {
+        slot = { launch, index, result, order: launch.order, jobId: launch.toolCallId, jobIndex: index };
+        slots.push(slot);
+      } else return;
+      for (const key of keys) byKey.set(key, slot);
+      byJob.set(jobKey(launch.toolCallId, index), slot);
+    });
+  }
+  entries.forEach((entry, order) => {
+    const message = sessionEntryMessage(entry);
+    if (message?.role !== "custom" || message.customType !== SUBAGENT_COMPLETION_TYPE) return;
+    if (!isSubagentDetails(message.details)) return;
+    const jobId = asyncJobId(message.details);
+    const taskIndex = Reflect.get(message.details, "asyncTaskIndex");
+    const launched = byJob.get(jobKey(jobId, taskIndex));
+    for (const result of message.details.results) {
+      if (launched) {
+        if (launched.jobId === jobId && launched.jobIndex === taskIndex) launched.result = result;
+        continue;
+      }
+      const slot = workerKeys(result).map((key) => byKey.get(key)).find((candidate) => candidate !== void 0);
+      if (slot && order > slot.order) slot.result = result;
+    }
+  });
+  const plans = /* @__PURE__ */ new Map();
+  for (const slot of slots) {
+    if (slot.result.exitCode !== -1) continue;
+    const plan = plans.get(slot.launch) ?? { tasks: [], taskIndexes: [], results: [] };
+    plans.set(slot.launch, plan);
+    plan.tasks.push(slot.launch.tasks[slot.index]);
+    plan.taskIndexes.push(slot.index);
+    plan.results.push(slot.result);
+  }
+  return [...plans].map(([launch, { tasks, taskIndexes, results }]) => ({
+    previousToolCallId: launch.toolCallId,
+    tasks,
+    taskIndexes,
+    details: { ...launch.details, results }
+  }));
+}
+
+// ui/value.ts
+function asRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
+}
+function finiteNumber(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+function stringValue(value, fallback = "") {
+  return typeof value === "string" ? value : fallback;
+}
+
+// ui/agent-label.ts
+function formatSubagentLabel(identity2) {
+  const name = stringValue(identity2.name);
+  const agent = stringValue(identity2.agent);
+  const intelligence = stringValue(identity2.intelligence);
+  const qualifier = [intelligence ? displayIntelligence(intelligence) : "", agent].filter(Boolean).join("/");
+  return name ? `${name}${qualifier ? ` (${qualifier})` : ""}` : qualifier || "subagent";
+}
+
+// resume.ts
+var SUBAGENT_RESUME_DISABLE_ENV = "PI_SUBAGENT_DISABLE_RESUME";
+var SUBAGENT_SESSION_ROOT_ENV = "PI_SUBAGENT_SESSION_ROOT";
+function getTaskBranchSize(task) {
+  if (task.max_agents_allowed !== void 0) return task.max_agents_allowed;
+  if (task.max_agents_in_branch !== void 0) return task.max_agents_in_branch;
+  if (task.max_subagents_allowed === void 0) return void 0;
+  return isBudgetAmount(task.max_subagents_allowed) ? task.max_subagents_allowed + 1 : NaN;
+}
+var parseBooleanEnv = parseBoolean;
+function getDefaultSubagentSessionRoot(ctx) {
+  const inheritedRoot = process.env[SUBAGENT_SESSION_ROOT_ENV];
+  if (inheritedRoot) return inheritedRoot;
+  const mainSessionDir = ctx.sessionManager.getSessionDir?.();
+  if (typeof mainSessionDir === "string" && mainSessionDir.length > 0) {
+    return path12.join(mainSessionDir, "subagents");
+  }
+  return path12.join(getAgentDir5(), "sessions", "subagents");
+}
+function buildSubagentSessionDir(root, parentSessionId, toolCallId, index) {
+  const safeParent = sanitizePathComponent(parentSessionId);
+  const safeTool = sanitizePathComponent(toolCallId);
+  return path12.join(root, safeParent, safeTool, String(index));
+}
+function branchEntries(ctx) {
+  const leafId = ctx.sessionManager.getLeafId?.();
+  if (leafId) {
+    const branch = ctx.sessionManager.getBranch?.(leafId);
+    if (Array.isArray(branch)) return branch;
+  }
+  const entries = ctx.sessionManager.getEntries?.();
+  return Array.isArray(entries) ? entries : [];
+}
+function getSubagentToolCalls(message) {
+  if (!isRecord2(message) || message.role !== "assistant" || !Array.isArray(message.content)) return [];
+  const calls = [];
+  for (const part of message.content) {
+    if (!isRecord2(part) || part.type !== "toolCall" || !isSubagentLaunchToolName(part.name)) continue;
+    const id = typeof part.id === "string" ? part.id : typeof part.toolCallId === "string" ? part.toolCallId : void 0;
+    if (id) calls.push({ id, args: part.arguments });
+  }
+  return calls;
+}
+function normalizeTasks(args) {
+  const rawTasks = isRecord2(args) ? args.tasks : void 0;
+  if (!Array.isArray(rawTasks) || rawTasks.length === 0) return null;
+  const tasks = [];
+  for (const task of rawTasks) {
+    if (!isRecord2(task) || task.agent !== void 0 && typeof task.agent !== "string" || typeof task.task !== "string")
+      return null;
+    const agent = task.agent ?? DEFAULT_AGENT.name;
+    const intelligence = task.intelligence ?? void 0;
+    if (intelligence !== void 0 && typeof intelligence !== "string") return null;
+    const normalized = {
+      agent,
+      task: task.task,
+      intelligence
+    };
+    for (const field of ["max_agents_allowed", "max_agents_in_branch", "max_subagents_allowed"]) {
+      if (task[field] !== void 0) normalized[field] = typeof task[field] === "number" ? task[field] : NaN;
+    }
+    const size = getTaskBranchSize(normalized);
+    tasks.push({
+      agent,
+      task: task.task,
+      ...normalized.intelligence !== void 0 ? { intelligence: normalized.intelligence } : {},
+      ...size !== void 0 ? { max_subagents_allowed: size - 1 } : {}
+    });
+  }
+  return tasks;
+}
+function isPiAbortedToolResult(message) {
+  const content = message.content;
+  return message.isError === true && Array.isArray(content) && content.length === 1 && isRecord2(content[0]) && content[0].text === "Operation aborted";
+}
+function interruptedLegacyIndexes(outcome, taskCount) {
+  const indexes2 = Array.from({ length: taskCount }, (_task, index) => index);
+  if (outcome === void 0 || outcome === "interrupted") return indexes2;
+  if (outcome === "rejected" || outcome.results.length === 0) return [];
+  return indexes2.filter((index) => {
+    const result = outcome.results[index];
+    return !result || result.exitCode === -1 || result.stopReason === "aborted";
+  });
+}
+function unstartedResult(task) {
+  return {
+    agent: task.agent,
+    agentSource: "unknown",
+    task: task.task,
+    exitCode: -1,
+    messages: [],
+    stderr: "",
+    usage: emptyUsage(),
+    toolCalls: {},
+    completedTurns: 0,
+    turnInProgress: false,
+    liveLog: []
+  };
+}
+function legacyPlan(previousToolCallId, tasks, outcome, pending2) {
+  const details = typeof outcome === "object" ? outcome : void 0;
+  return {
+    previousToolCallId,
+    tasks: pending2.map((index) => tasks[index]),
+    taskIndexes: pending2,
+    details: details && {
+      ...details,
+      results: pending2.map((index) => details.results[index] ?? unstartedResult(tasks[index]))
+    }
+  };
+}
+function findLatestResumableSubagentCalls(ctx) {
+  const entries = branchEntries(ctx);
+  const calls = /* @__PURE__ */ new Map();
+  const results = /* @__PURE__ */ new Map();
+  const launches = [];
+  entries.forEach((entry, order) => {
+    if (entry?.type !== "message") return;
+    const msg = entry.message;
+    for (const call of getSubagentToolCalls(msg)) {
+      const tasks2 = normalizeTasks(call.args);
+      if (tasks2) calls.set(call.id, { tasks: tasks2, order });
+    }
+    if (msg?.role !== "toolResult" || !isSubagentLaunchToolName(msg.toolName) || typeof msg.toolCallId !== "string")
+      return;
+    const details = isSubagentDetails(msg.details) ? msg.details : void 0;
+    const tasks = calls.get(msg.toolCallId)?.tasks;
+    if (details && asyncJobId(details) && tasks) launches.push({ toolCallId: msg.toolCallId, tasks, details, order });
+    else
+      results.set(msg.toolCallId, {
+        outcome: details ?? (isPiAbortedToolResult(msg) ? "interrupted" : "rejected"),
+        order
+      });
+  });
+  const asyncLaunchIds = new Set(launches.map((launch) => launch.toolCallId));
+  const candidates = [];
+  for (const [id, call] of calls) {
+    if (asyncLaunchIds.has(id)) continue;
+    const result = results.get(id);
+    const pending2 = interruptedLegacyIndexes(result?.outcome, call.tasks.length);
+    if (pending2.length > 0)
+      candidates.push({ id, pending: pending2, callOrder: call.order, activityOrder: result?.order ?? call.order });
+  }
+  const asyncPlans = findPendingAsyncPlans(entries, launches);
+  const latest = candidates.sort((a, b) => a.activityOrder - b.activityOrder).at(-1);
+  if (!latest) return excludeStoppedWorkers(asyncPlans, entries, calls);
+  const batch = candidates.filter((candidate) => candidate.callOrder === latest.callOrder);
+  const siblingResultOrders = Array.from(calls.entries()).filter(([, call]) => call.order === latest.callOrder).map(([toolCallId]) => results.get(toolCallId)?.order).filter((order) => typeof order === "number");
+  const latestBatchActivity = Math.max(
+    latest.callOrder,
+    ...batch.map((candidate) => candidate.activityOrder),
+    ...siblingResultOrders
+  );
+  if (!hasOnlyIgnorableTrailingEntries(entries, latestBatchActivity))
+    return excludeStoppedWorkers(asyncPlans, entries, calls);
+  const legacyPlans = batch.map(
+    ({ id, pending: pending2 }) => legacyPlan(id, calls.get(id)?.tasks ?? [], results.get(id)?.outcome, pending2)
+  );
+  return excludeStoppedWorkers([...asyncPlans, ...legacyPlans], entries, calls);
+}
+function recoveryWorkerLabels(plans) {
+  return plans.flatMap(
+    (plan) => plan.tasks.map((task, index) => formatSubagentLabel(plan.details?.results[index] ?? task))
+  );
+}
+function sameTasks(a, b) {
+  if (a.length !== b.length) return false;
+  return a.every((task, index) => {
+    const other = b[index];
+    return task.agent === other.agent && task.task === other.task && task.intelligence === other.intelligence && (getTaskBranchSize(task) ?? 1) === (getTaskBranchSize(other) ?? 1);
+  });
+}
+function isFinishedResult(result) {
+  return !!result && result.exitCode === 0 && !isResultError(result);
+}
+
+// extension/models.ts
+var SUBAGENT_FALLBACK_MODEL_ENV = "PI_SUBAGENT_FALLBACK_MODEL";
+var RESUME_INTERACTIVE_DELAY_MS = 50;
+var RESUME_MODEL_DEF = {
+  id: RESUME_MODEL_ID,
+  name: "Pi Subagent Resume",
+  reasoning: false,
+  input: ["text"],
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  // Keep this large so Pi's pre-prompt auto-compaction does not invoke the
+  // synthetic provider before the visible resume prompt is appended. That would
+  // consume the tool-call phase during compaction and the real resume turn
+  // would only see the final text message.
+  contextWindow: 1e6,
+  maxTokens: 16
+};
+function getMessageText2(message) {
+  const content = isRecord3(message) ? message.content : void 0;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((part) => part?.type === "text" && typeof part.text === "string" ? part.text : "").join("");
+}
+function isSyntheticResumePrompt(context, taskCount) {
+  const messages = isRecord3(context) && Array.isArray(context.messages) ? context.messages : [];
+  const lastUser = [...messages].reverse().find((message) => message?.role === "user");
+  return getMessageText2(lastUser).trim() === `Resuming ${taskCount} subagents...`;
+}
+function formatModelFlag(model) {
+  if (!model?.id || !model?.provider) return void 0;
+  return `${model.provider}/${model.id}`;
+}
+function findLastNonResumeModel(ctx) {
+  const entries = branchEntries(ctx);
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry?.type !== "model_change") continue;
+    const provider = entry.provider;
+    const modelId = entry.modelId;
+    if (provider === RESUME_PROVIDER) continue;
+    if (typeof provider !== "string" || typeof modelId !== "string") continue;
+    const model = ctx.modelRegistry?.find?.(provider, modelId);
+    if (model) return model;
+  }
+  return void 0;
+}
+function getEnvFallbackModel(ctx, settings) {
+  const raw = configuredEnv(SUBAGENT_FALLBACK_MODEL_ENV, settings);
+  if (!raw || !raw.includes("/")) return void 0;
+  const [provider, ...idParts] = raw.split("/");
+  const id = idParts.join("/");
+  if (!provider || !id) return void 0;
+  return ctx.modelRegistry?.find?.(provider, id);
+}
+function getRestorableModel(ctx, settings) {
+  if (ctx.model?.provider && ctx.model.provider !== RESUME_PROVIDER) return ctx.model;
+  return findLastNonResumeModel(ctx) ?? getEnvFallbackModel(ctx, settings);
+}
+function selectParentModelForSubagent(currentModel, modelBeforeSynthetic, historicalRealModel, lastRestorableModel) {
+  if (currentModel?.provider && currentModel.provider !== RESUME_PROVIDER) {
+    return currentModel;
+  }
+  return modelBeforeSynthetic ?? historicalRealModel ?? lastRestorableModel;
+}
+
+// extension/usage.ts
+import * as fs13 from "node:fs";
+
+// names.ts
+import * as path14 from "node:path";
+import { randomInt as randomInt2 } from "node:crypto";
+
+// storage/session-fork.ts
+import * as fs11 from "node:fs";
+import * as path13 from "node:path";
 function latestSessionFile(sessionDir) {
   try {
-    const entries = fs10.readdirSync(sessionDir).filter((name) => name.endsWith(".jsonl")).map((name) => {
-      const file = path12.join(sessionDir, name);
-      return { file, mtimeMs: fs10.statSync(file).mtimeMs };
+    const entries = fs11.readdirSync(sessionDir).filter((name) => name.endsWith(".jsonl")).map((name) => {
+      const file = path13.join(sessionDir, name);
+      return { file, mtimeMs: fs11.statSync(file).mtimeMs };
     }).sort((a, b) => b.mtimeMs - a.mtimeMs);
     return entries[0]?.file;
   } catch {
@@ -3378,11 +4370,11 @@ function latestSessionFile(sessionDir) {
 function forkSessionInto(originalSessionDir, forkSessionDir) {
   const source = latestSessionFile(originalSessionDir);
   if (!source) return false;
-  fs10.mkdirSync(forkSessionDir, { recursive: true });
-  const target = path12.join(forkSessionDir, path12.basename(source));
+  fs11.mkdirSync(forkSessionDir, { recursive: true });
+  const target = path13.join(forkSessionDir, path13.basename(source));
   const forkSuffix = `fork-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   try {
-    const lines = fs10.readFileSync(source, "utf8").split("\n");
+    const lines = fs11.readFileSync(source, "utf8").split("\n");
     for (let i = 0; i < lines.length; i++) {
       if (!lines[i].trim()) continue;
       try {
@@ -3398,11 +4390,11 @@ function forkSessionInto(originalSessionDir, forkSessionDir) {
       } catch {
       }
     }
-    fs10.writeFileSync(target, lines.join("\n"), "utf8");
+    fs11.writeFileSync(target, lines.join("\n"), "utf8");
     return true;
   } catch {
     try {
-      fs10.copyFileSync(source, target);
+      fs11.copyFileSync(source, target);
       return true;
     } catch {
       return false;
@@ -3411,22 +4403,30 @@ function forkSessionInto(originalSessionDir, forkSessionDir) {
 }
 
 // names.ts
-function getAvailableSubagentNames(registry) {
-  const used = new Set(Object.keys(registry.agents).map((name) => name.toLowerCase()));
+function getAvailableSubagentNames(registry, taken = /* @__PURE__ */ new Set()) {
+  const used = /* @__PURE__ */ new Set([...taken, ...Object.keys(registry.agents).map((name) => name.toLowerCase())]);
   return AGENT_NAMES.filter((name) => !used.has(name.toLowerCase()));
 }
-async function allocateSubagentNames(file, ownerSessionId, requests) {
+async function allocateSubagentNames(file, ownerSessionId, requests, agentsDir) {
   if (requests.length === 0) return [];
+  if (agentsDir)
+    return withAgentNamesLock(
+      agentsDir,
+      () => allocateInTree(file, ownerSessionId, requests, takenAgentNames(agentsDir))
+    );
+  return allocateInTree(file, ownerSessionId, requests, /* @__PURE__ */ new Set());
+}
+function allocateInTree(file, ownerSessionId, requests, taken) {
   return updateNamesRegistry(file, (registry) => {
     const names = [];
-    const available = getAvailableSubagentNames(registry);
+    const available = getAvailableSubagentNames(registry, taken);
     if (available.length < requests.length) {
       throw new Error(
-        `The ${AGENT_NAMES.length}-name subagent pool is exhausted (${available.length} available, ${requests.length} requested).`
+        `The ${AGENT_NAMES.length}-name agent pool is exhausted (${available.length} available, ${requests.length} requested).`
       );
     }
     for (const request of requests) {
-      const selectedIndex = randomInt(available.length);
+      const selectedIndex = randomInt2(available.length);
       const [name] = available.splice(selectedIndex, 1);
       registry.agents[name] = {
         name,
@@ -3460,8 +4460,8 @@ async function updateNameRecord(file, name, patch) {
   });
 }
 function buildForkSessionDir(namesFile, name, resumerSessionId) {
-  return path13.join(
-    path13.dirname(namesFile),
+  return path14.join(
+    path14.dirname(namesFile),
     "forks",
     sanitizePathComponent(name),
     sanitizePathComponent(resumerSessionId)
@@ -3498,7 +4498,7 @@ async function commitFork(file, name, resumerSessionId, sessionDir) {
     record3.forks[resumerSessionId] ??= { sessionDir, createdAt: Date.now() };
   });
 }
-function isPidAlive(pid) {
+function isPidAlive2(pid) {
   try {
     process.kill(pid, 0);
     return true;
@@ -3514,7 +4514,7 @@ async function markResumeActive(file, name, resumerSessionId) {
     }
     record3.activeResumes ??= {};
     const existing = record3.activeResumes[resumerSessionId];
-    if (existing && existing.pid !== process.pid && isPidAlive(existing.pid)) {
+    if (existing && existing.pid !== process.pid && isPidAlive2(existing.pid)) {
       return {
         error: `Subagent "${name}" is already being resumed by another process (pid ${existing.pid}). Wait for that resume to finish.`
       };
@@ -3644,12 +4644,12 @@ function topLevelSummary(details, counts, options = {}) {
 }
 
 // ui/tree-live.ts
-import * as os3 from "node:os";
+import * as os4 from "node:os";
 function formatToolArgPreview(toolName, rawArgs) {
   const args = asRecord(rawArgs);
   const shorten = (value) => {
     const p = stringValue(value);
-    const home = os3.homedir();
+    const home = os4.homedir();
     return p.startsWith(home) ? `~${p.slice(home.length)}` : p;
   };
   const truncateTo = (value, n) => {
@@ -3678,6 +4678,7 @@ function formatToolArgPreview(toolName, rawArgs) {
       const tasks = Array.isArray(args.tasks) ? args.tasks : [];
       return tasks.map((task) => stringValue(asRecord(task).agent)).filter(Boolean).join(", ");
     }
+    case "message_agent":
     case "message_subagent":
       return truncateTo(
         `${Array.isArray(args.name) ? args.name.map((name) => stringValue(name)).join(", ") : stringValue(args.name)}: ${stringValue(args.message).replace(/\s+/g, " ").trim()}`,
@@ -3727,13 +4728,13 @@ function formatLiveLogEntryBody(entry, theme) {
 }
 
 // ui/session.ts
-import * as fs11 from "node:fs";
-import * as path14 from "node:path";
+import * as fs12 from "node:fs";
+import * as path15 from "node:path";
 function sessionFilesIn(sessionDir) {
   try {
-    return fs11.readdirSync(sessionDir).filter((name) => name.endsWith(".jsonl")).map((name) => {
-      const file = path14.join(sessionDir, name);
-      return { file, mtimeMs: fs11.statSync(file).mtimeMs };
+    return fs12.readdirSync(sessionDir).filter((name) => name.endsWith(".jsonl")).map((name) => {
+      const file = path15.join(sessionDir, name);
+      return { file, mtimeMs: fs12.statSync(file).mtimeMs };
     }).sort((a, b) => a.mtimeMs - b.mtimeMs).map((entry) => entry.file);
   } catch {
     return [];
@@ -3743,7 +4744,7 @@ function readSessionEntries(file) {
   const messages = [];
   let raw;
   try {
-    raw = fs11.readFileSync(file, "utf8");
+    raw = fs12.readFileSync(file, "utf8");
   } catch {
     return messages;
   }
@@ -4037,7 +5038,7 @@ function nestedForUsage(messages) {
   const before = cache.messages.length;
   for (let i = cache.length; i < messages.length; i++) {
     const message = messages[i];
-    if (!isRecord4(message)) continue;
+    if (!isRecord3(message)) continue;
     if (message.role === "toolResult" && isSubagentToolName(message.toolName) || message.role === "custom" && Reflect.get(message, "customType") === "subagent_completion") {
       cache.messages.push(message);
     }
@@ -4164,20 +5165,20 @@ function collectLiveUsageSummary(details) {
 function registeredSubagentIds(totals) {
   if (!totals.namesFile) return void 0;
   try {
-    const stat = fs12.statSync(totals.namesFile);
+    const stat = fs13.statSync(totals.namesFile);
     const signature2 = `${totals.namesFile}:${stat.mtimeMs}:${stat.size}`;
     if (totals.registeredNames?.signature === signature2) return totals.registeredNames.ids;
-    const registry = JSON.parse(fs12.readFileSync(totals.namesFile, "utf8"));
-    if (!isRecord4(registry) || !isRecord4(registry.agents)) return void 0;
+    const registry = JSON.parse(fs13.readFileSync(totals.namesFile, "utf8"));
+    if (!isRecord3(registry) || !isRecord3(registry.agents)) return void 0;
     const ids = Object.keys(registry.agents).map((name) => `name:${name.toLowerCase()}`);
     const aliases = /* @__PURE__ */ new Map();
     for (const [name, record3] of Object.entries(registry.agents)) {
-      if (!isRecord4(record3)) continue;
+      if (!isRecord3(record3)) continue;
       const id = `name:${name.toLowerCase()}`;
       if (record3?.sessionDir) aliases.set(`session:${record3.sessionDir}`, id);
-      if (isRecord4(record3.budget) && record3.budget.directory) aliases.set(`budget:${record3.budget.directory}`, id);
-      for (const fork of Object.values(isRecord4(record3.forks) ? record3.forks : {})) {
-        if (isRecord4(fork) && fork.sessionDir) aliases.set(`session:${fork.sessionDir}`, id);
+      if (isRecord3(record3.budget) && record3.budget.directory) aliases.set(`budget:${record3.budget.directory}`, id);
+      for (const fork of Object.values(isRecord3(record3.forks) ? record3.forks : {})) {
+        if (isRecord3(fork) && fork.sessionDir) aliases.set(`session:${fork.sessionDir}`, id);
       }
     }
     totals.registeredNames = { signature: signature2, ids, aliases };
@@ -4188,7 +5189,7 @@ function registeredSubagentIds(totals) {
 }
 var persistedUsageCache = /* @__PURE__ */ new WeakMap();
 function collectCombinedUsageStatusLine(ctx, liveSummaries = [], requireSubagents = false) {
-  const manager = isRecord4(ctx) && isRecord4(ctx.sessionManager) ? ctx.sessionManager : void 0;
+  const manager = isRecord3(ctx) && isRecord3(ctx.sessionManager) ? ctx.sessionManager : void 0;
   const canReadEntries = typeof manager?.getEntries === "function" || typeof manager?.getBranch === "function";
   const leafId = typeof manager?.getLeafId === "function" ? manager.getLeafId() : void 0;
   const cacheKey = manager !== null && typeof manager === "object" ? manager : void 0;
@@ -4204,16 +5205,16 @@ function collectCombinedUsageStatusLine(ctx, liveSummaries = [], requireSubagent
     const identityEntries = appended ? [...persisted.identityEntries] : [];
     const previousNestedCount = nestedMessages.length;
     const addRawUsage = (usage2, countTurn) => {
-      if (!isRecord4(usage2)) return;
+      if (!isRecord3(usage2)) return;
       parentUsage2.input += typeof usage2.input === "number" ? usage2.input : 0;
       parentUsage2.output += typeof usage2.output === "number" ? usage2.output : 0;
       parentUsage2.cacheRead += typeof usage2.cacheRead === "number" ? usage2.cacheRead : 0;
       parentUsage2.cacheWrite += typeof usage2.cacheWrite === "number" ? usage2.cacheWrite : 0;
-      parentUsage2.cost += typeof usage2.cost === "number" ? usage2.cost : isRecord4(usage2.cost) && typeof usage2.cost.total === "number" ? usage2.cost.total : 0;
+      parentUsage2.cost += typeof usage2.cost === "number" ? usage2.cost : isRecord3(usage2.cost) && typeof usage2.cost.total === "number" ? usage2.cost.total : 0;
       if (countTurn) parentUsage2.turns += 1;
     };
     for (const entry of newEntries) {
-      if (!isRecord4(entry)) continue;
+      if (!isRecord3(entry)) continue;
       if (entry.type === "custom" && entry.customType === "pi-subagent-names") identityEntries.push(entry);
       if ((entry?.type === "branch_summary" || entry?.type === "compaction") && entry.usage) {
         addRawUsage(entry.usage, false);
@@ -4365,7 +5366,7 @@ function ensureBudget(state) {
       }
     }
     state.currentBudget = createBudget(
-      path15.join(
+      path16.join(
         state.currentSubagentSessionRoot,
         state.currentSessionId.replace(/[^a-zA-Z0-9_.-]+/g, "_"),
         "subagent-budget"
@@ -4419,6 +5420,1401 @@ function getSessionDirForTask(state, toolCallId, index) {
   return buildSubagentSessionDir(state.currentSubagentSessionRoot, state.currentSessionId, toolCallId, index);
 }
 
+// broker/files.ts
+import * as fs17 from "node:fs";
+import * as path19 from "node:path";
+import { createHash as createHash2, createHmac, timingSafeEqual } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+
+// storage/tree-concurrency.ts
+import * as fs16 from "node:fs";
+import * as path18 from "node:path";
+import { randomUUID as randomUUID5 } from "node:crypto";
+
+// storage/tree-concurrency-ledger.ts
+import * as fs15 from "node:fs";
+import * as path17 from "node:path";
+import { randomUUID as randomUUID4 } from "node:crypto";
+
+// storage/tree-concurrency-process.ts
+import * as fs14 from "node:fs";
+function procInfo(pid) {
+  try {
+    const stat = fs14.readFileSync(`/proc/${pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    return { startTime: fields[19], dead: fields[0] === "Z" || fields[0] === "X" };
+  } catch {
+    return void 0;
+  }
+}
+function processIdentity(pid) {
+  if (!Number.isSafeInteger(pid) || pid < 1) throw new Error("Invalid worker PID");
+  return { pid, startTime: procInfo(pid)?.startTime };
+}
+function processIsAlive(identity2) {
+  if (!Number.isSafeInteger(identity2.pid) || identity2.pid < 1) return false;
+  const current = procInfo(identity2.pid);
+  if (current) {
+    if (current.dead) return false;
+    return !identity2.startTime || identity2.startTime === current.startTime;
+  }
+  try {
+    process.kill(identity2.pid, 0);
+    return true;
+  } catch (error) {
+    return error.code !== "ESRCH";
+  }
+}
+function sameProcess(a, b) {
+  return a.pid === b.pid && a.startTime === b.startTime;
+}
+
+// storage/tree-concurrency-state.ts
+function validLimit(limit) {
+  return Number.isSafeInteger(limit) && limit >= 1;
+}
+function record2(value) {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+function identity(value) {
+  return record2(value) && Number.isSafeInteger(value.pid) && Number(value.pid) > 0 && (value.startTime === void 0 || typeof value.startTime === "string");
+}
+function decodeState2(value) {
+  if (!record2(value) || value.version !== 1 || !validLimit(Number(value.limit)) || typeof value.limit !== "number" || !identity(value.root) || !Array.isArray(value.entries) || value.nextWakeOrder !== void 0 && (typeof value.nextWakeOrder !== "number" || !validLimit(value.nextWakeOrder))) {
+    throw new Error("Invalid tree concurrency state");
+  }
+  const tokens = /* @__PURE__ */ new Set();
+  for (const entry of value.entries) {
+    if (!record2(entry) || typeof entry.token !== "string" || !entry.token || tokens.has(entry.token) || typeof entry.name !== "string" || !identity(entry.owner) || entry.owner.pid !== entry.ownerPid || !["queued", "running", "parking", "suspended", "waking", "stopping", "canceled", "rejected", "released"].includes(
+      String(entry.status)
+    ) || entry.parentToken !== void 0 && (typeof entry.parentToken !== "string" || !tokens.has(entry.parentToken)) || entry.worker !== void 0 && (!identity(entry.worker) || entry.worker.pid !== entry.pid) || entry.pid !== void 0 && entry.worker === void 0 || entry.waitingForChildren !== void 0 && typeof entry.waitingForChildren !== "boolean" || entry.wakeOrder !== void 0 && (typeof entry.wakeOrder !== "number" || !validLimit(entry.wakeOrder)) || entry.status === "waking" && entry.wakeOrder === void 0 || entry.reason !== void 0 && typeof entry.reason !== "string") {
+      throw new Error("Invalid tree concurrency entry");
+    }
+    tokens.add(entry.token);
+  }
+  return value;
+}
+function admitted(entry) {
+  return entry.status === "running" || entry.status === "parking" || entry.status === "stopping";
+}
+function lineageOpen(entry) {
+  return ["queued", "running", "parking", "suspended", "waking"].includes(entry.status);
+}
+function publicEntry(entry) {
+  const { owner: _owner, worker: _worker, ...result } = entry;
+  return { ...result, ownerStartTime: entry.owner.startTime, pidStartTime: entry.worker?.startTime };
+}
+function ancestors(state, entry) {
+  const result = [];
+  let token = entry.parentToken;
+  while (token) {
+    const parent = state.entries.find((candidate) => candidate.token === token);
+    if (!parent) break;
+    result.push(parent);
+    token = parent.parentToken;
+  }
+  return result;
+}
+function cancelEntry(entry, reason) {
+  if (lineageOpen(entry) && !admitted(entry)) entry.status = "canceled";
+  else if (admitted(entry)) entry.status = "stopping";
+  entry.reason = reason;
+}
+function suspendEntry(entry) {
+  entry.status = "suspended";
+  delete entry.worker;
+  delete entry.pid;
+  entry.reason = "Parent suspended while waiting for children";
+}
+function maintain(state) {
+  for (const entry of state.entries) {
+    if ((entry.status === "queued" || entry.status === "waking") && !processIsAlive(entry.owner)) {
+      cancelEntry(entry, "Worker owner exited before admission");
+    } else if (admitted(entry)) {
+      if (entry.worker && !processIsAlive(entry.worker)) {
+        if (entry.status === "parking") suspendEntry(entry);
+        else {
+          entry.status = "released";
+          entry.waitingForChildren = false;
+          entry.reason ??= "Worker process exited";
+        }
+      } else if (!entry.worker && !processIsAlive(entry.owner)) {
+        entry.status = "stopping";
+        entry.reason = "Owner exited before binding worker PID; reservation retained for safety";
+      }
+    }
+    if ((entry.status === "queued" || entry.status === "waking") && ancestors(state, entry).some((parent) => !lineageOpen(parent))) {
+      cancelEntry(entry, "Parent subtree has stopped or exited");
+    }
+  }
+}
+
+// storage/tree-concurrency-ledger.ts
+function readLedger(directory) {
+  try {
+    let revision = -1;
+    for (const name of fs15.readdirSync(directory)) {
+      const match = /^state-(\d+)\.json$/.exec(name);
+      if (match) revision = Math.max(revision, Number(match[1]));
+    }
+    if (!Number.isSafeInteger(revision) || revision < 0) throw new Error("No committed state");
+    return {
+      revision,
+      state: decodeState2(JSON.parse(fs15.readFileSync(path17.join(directory, `state-${revision}.json`), "utf8")))
+    };
+  } catch (error) {
+    throw new Error(`Cannot read global tree concurrency at ${directory}; launches blocked: ${String(error)}`);
+  }
+}
+function commitLedger(directory, revision, state) {
+  const temporaryDirectory = path17.join(directory, "tmp");
+  fs15.mkdirSync(temporaryDirectory, { recursive: true, mode: 448 });
+  const candidate = path17.join(temporaryDirectory, `${process.pid}-${randomUUID4()}.json`);
+  const fd = fs15.openSync(candidate, "wx", 384);
+  try {
+    try {
+      fs15.writeFileSync(fd, JSON.stringify(state));
+      fs15.fsyncSync(fd);
+    } finally {
+      fs15.closeSync(fd);
+    }
+    try {
+      fs15.linkSync(candidate, path17.join(directory, `state-${revision}.json`));
+      return true;
+    } catch (error) {
+      if (error.code === "EEXIST") return false;
+      throw error;
+    }
+  } finally {
+    fs15.rmSync(candidate, { force: true });
+  }
+}
+
+// storage/tree-concurrency-lifecycle.ts
+function requestParkEntry(state, entry) {
+  if (entry.status === "parking") return true;
+  if (entry.status !== "running" || !entry.waitingForChildren || !entry.worker || !processIsAlive(entry.worker) || state.entries.filter(admitted).length < state.limit)
+    return false;
+  const descendants = state.entries.filter(
+    (candidate) => lineageOpen(candidate) && ancestors(state, candidate).some((parent) => parent.token === entry.token)
+  );
+  if (!descendants.some((candidate) => candidate.status === "queued" || candidate.status === "waking") || !descendants.every((candidate) => sameProcess(candidate.owner, state.root)))
+    return false;
+  entry.status = "parking";
+  entry.reason = "Parent parking to admit root-broker-owned children";
+  return true;
+}
+function requestBlockedParks(state) {
+  for (const entry of state.entries) requestParkEntry(state, entry);
+}
+function requestWakeEntry(state, entry) {
+  if (entry.status === "waking") return true;
+  if (entry.status !== "suspended") return false;
+  const sequence = state.nextWakeOrder ?? 1;
+  if (!Number.isSafeInteger(sequence + 1)) throw new Error("Global wake queue sequence exhausted");
+  entry.status = "waking";
+  entry.wakeOrder = sequence;
+  state.nextWakeOrder = sequence + 1;
+  entry.reason = "Parent resume queued behind ordinary work";
+  return true;
+}
+function nextAdmission(state) {
+  return state.entries.find((entry) => entry.status === "queued") ?? state.entries.filter((entry) => entry.status === "waking").reduce((first, entry) => {
+    if (!first) return entry;
+    const depth = ancestors(state, entry).length, firstDepth = ancestors(state, first).length;
+    return depth > firstDepth || depth === firstDepth && entry.wakeOrder < first.wakeOrder ? entry : first;
+  }, void 0);
+}
+
+// storage/tree-concurrency.ts
+var TREE_CONCURRENCY_DIR_ENV = "PI_SUBAGENT_CONCURRENCY_DIR";
+var WORKER_TOKEN_ENV = "PI_SUBAGENT_WORKER_TOKEN";
+function matchesProcess(pid, startTime) {
+  return processIsAlive({ pid, startTime });
+}
+var TreeConcurrencyStore = class {
+  directory;
+  constructor(directory) {
+    this.directory = path18.resolve(directory);
+    readLedger(this.directory);
+  }
+  transaction(change) {
+    const deadline = Date.now() + 1e4;
+    do {
+      const { revision, state } = readLedger(this.directory);
+      const before = JSON.stringify(state);
+      maintain(state);
+      requestBlockedParks(state);
+      const result = change(state);
+      maintain(state);
+      requestBlockedParks(state);
+      if (before === JSON.stringify(state) || commitLedger(this.directory, revision + 1, state)) return result;
+    } while (Date.now() < deadline);
+    throw new Error("Global tree concurrency contention timed out; launches blocked");
+  }
+  enqueue(name, parentToken, ownerPid = process.pid) {
+    if (typeof name !== "string" || !name) throw new Error("Worker name must not be empty");
+    if (parentToken !== void 0 && typeof parentToken !== "string") throw new Error("Invalid parent worker token");
+    const token = randomUUID5();
+    const owner = processIdentity(ownerPid);
+    return this.transaction((state) => {
+      const parent = parentToken ? state.entries.find((entry) => entry.token === parentToken) : void 0;
+      if (parentToken && !parent) throw new Error(`Unknown parent worker token: ${parentToken}`);
+      const blocked = parent && [parent, ...ancestors(state, parent)].some((entry) => !lineageOpen(entry));
+      state.entries.push({
+        token,
+        name,
+        parentToken,
+        ownerPid,
+        owner,
+        status: blocked ? "canceled" : "queued",
+        ...blocked ? { reason: "Parent subtree has stopped or exited" } : {}
+      });
+      return token;
+    });
+  }
+  claim(token) {
+    return this.transaction((state) => {
+      const entry = state.entries.find((candidate) => candidate.token === token);
+      if (!entry) throw new Error(`Unknown worker token: ${token}`);
+      if (entry.status === "running") return "running";
+      if (entry.status === "rejected") return "rejected";
+      if (entry.status === "parking" || entry.status === "suspended") return "queued";
+      if (entry.status !== "queued" && entry.status !== "waking") return "canceled";
+      if (state.entries.filter(admitted).length < state.limit && nextAdmission(state) === entry) {
+        entry.status = "running";
+        entry.waitingForChildren = false;
+        delete entry.wakeOrder;
+        delete entry.reason;
+        return "running";
+      }
+      return "queued";
+    });
+  }
+  /** Always record the PID, including a stop racing between claim and spawn. */
+  bindPid(token, pid) {
+    const worker = processIdentity(pid);
+    this.transaction((state) => {
+      const entry = state.entries.find((candidate) => candidate.token === token);
+      if (!entry) throw new Error(`Unknown worker token: ${token}`);
+      if (entry.worker && processIsAlive(entry.worker) && !sameProcess(entry.worker, worker)) {
+        throw new Error("Cannot replace a live worker PID before its process exits");
+      }
+      if (!admitted(entry)) throw new Error("Cannot bind worker PID without a running reservation");
+      entry.worker = worker;
+      entry.pid = pid;
+      if (entry.status === "stopping") {
+        entry.status = "stopping";
+        entry.reason ??= "Worker was stopped before PID binding; terminate this process";
+      }
+    });
+  }
+  /** Caller acknowledges spawn was aborted, or the bound process has exited. */
+  release(token, expectedPid) {
+    this.transaction((state) => {
+      const entry = state.entries.find((candidate) => candidate.token === token);
+      if (!entry || entry.status === "suspended" || entry.status === "waking") return;
+      if (expectedPid !== void 0 && entry.pid !== expectedPid) return;
+      if (entry.worker && processIsAlive(entry.worker)) return;
+      if (!entry.worker && admitted(entry) && !sameProcess(entry.owner, processIdentity(process.pid))) {
+        throw new Error("Only the reservation owner may acknowledge an aborted spawn");
+      }
+      if (entry.status !== "canceled" && entry.status !== "rejected") entry.status = "released";
+      entry.waitingForChildren = false;
+    });
+  }
+  setLimit(limit) {
+    if (!validLimit(limit)) throw new Error("Global concurrency limit must be a positive safe integer");
+    this.transaction((state) => {
+      if (!sameProcess(state.root, processIdentity(process.pid))) {
+        throw new Error("Only the root process may change the global concurrency limit");
+      }
+      state.limit = limit;
+    });
+  }
+  getLimit() {
+    return this.transaction((state) => state.limit);
+  }
+  get limit() {
+    return this.getLimit();
+  }
+  get(token) {
+    return this.transaction((state) => {
+      const entry = state.entries.find((candidate) => candidate.token === token);
+      return entry && publicEntry(entry);
+    });
+  }
+  snapshot() {
+    return this.transaction((state) => state.entries.map(publicEntry));
+  }
+  isProcessAlive(entry) {
+    return entry.pid !== void 0 && matchesProcess(entry.pid, entry.pidStartTime);
+  }
+  markWaiting(token, waitingForChildren) {
+    if (typeof waitingForChildren !== "boolean") throw new Error("Invalid worker waiting state");
+    this.transaction((state) => {
+      const entry = state.entries.find((candidate) => candidate.token === token);
+      if (!entry) throw new Error(`Unknown worker token: ${token}`);
+      if (admitted(entry)) entry.waitingForChildren = waitingForChildren;
+      if (!waitingForChildren && entry.status === "parking") {
+        entry.status = "running";
+        delete entry.reason;
+      }
+    });
+  }
+  /** The broker persists a launch descriptor before transferring its ownership. */
+  adopt(token, ownerPid = process.pid) {
+    const owner = processIdentity(ownerPid);
+    this.transaction((state) => {
+      if (!sameProcess(state.root, processIdentity(process.pid)))
+        throw new Error("Only the root process may adopt worker jobs");
+      const entry = state.entries.find((candidate) => candidate.token === token);
+      if (!entry) throw new Error(`Unknown worker token: ${token}`);
+      if (!processIsAlive(owner)) throw new Error("Cannot adopt worker job into a dead owner");
+      entry.owner = owner;
+      entry.ownerPid = ownerPid;
+    });
+  }
+  getRootPid() {
+    return this.transaction((state) => state.root.pid);
+  }
+  requestPark(token) {
+    return this.transaction((state) => {
+      const entry = state.entries.find((candidate) => candidate.token === token);
+      if (!entry) throw new Error(`Unknown worker token: ${token}`);
+      return requestParkEntry(state, entry);
+    });
+  }
+  requestWake(token) {
+    return this.transaction((state) => {
+      const entry = state.entries.find((candidate) => candidate.token === token);
+      if (!entry) throw new Error(`Unknown worker token: ${token}`);
+      return requestWakeEntry(state, entry);
+    });
+  }
+  /** Commit tombstones before the caller sends signals. No slots are released. */
+  stopSubtree(nameOrToken) {
+    return this.transaction((state) => {
+      const roots2 = new Set(
+        state.entries.filter((entry) => entry.token === nameOrToken || entry.name === nameOrToken).map((entry) => entry.token)
+      );
+      const affected = state.entries.filter(
+        (entry) => roots2.has(entry.token) || ancestors(state, entry).some((parent) => roots2.has(parent.token))
+      );
+      for (const entry of affected) cancelEntry(entry, "Worker subtree stopped");
+      return affected.map(publicEntry);
+    });
+  }
+};
+function createTreeConcurrencyStore(options = {}) {
+  const inherited = !options.directory && process.env[TREE_CONCURRENCY_DIR_ENV];
+  if (inherited) return openTreeConcurrencyStore(inherited);
+  if (options.directory && fs16.existsSync(options.directory)) return openTreeConcurrencyStore(options.directory);
+  const limit = options.limit ?? 1;
+  if (!validLimit(limit)) throw new Error("Global concurrency limit must be a positive safe integer");
+  let directory = options.directory;
+  if (!directory) {
+    const temporaryRoot = path18.resolve("tmp");
+    fs16.mkdirSync(temporaryRoot, { recursive: true });
+    directory = fs16.mkdtempSync(path18.join(temporaryRoot, "tree-concurrency-"));
+  } else {
+    fs16.mkdirSync(directory, { recursive: true, mode: 448 });
+  }
+  commitLedger(directory, 0, { version: 1, limit, root: processIdentity(process.pid), entries: [] });
+  return openTreeConcurrencyStore(directory);
+}
+function openTreeConcurrencyStore(directory) {
+  return new TreeConcurrencyStore(directory);
+}
+
+// broker/files.ts
+function brokerPath(endpoint, kind, id) {
+  if (!/^[a-f0-9]{64}$/.test(id)) throw new Error("Invalid broker job identity.");
+  return path19.join(endpoint.directory, kind, `${id}.json`);
+}
+function writeExclusive(file, value) {
+  fs17.mkdirSync(path19.dirname(file), { recursive: true, mode: 448 });
+  const fd = fs17.openSync(file, "wx", 384);
+  try {
+    fs17.writeFileSync(fd, JSON.stringify(value));
+    fs17.fsyncSync(fd);
+  } finally {
+    fs17.closeSync(fd);
+  }
+}
+function readManifest(endpoint) {
+  const secret = fs17.readFileSync(path19.join(endpoint.directory, "secret"), "utf8");
+  const a = Buffer.from(secret), b = Buffer.from(endpoint.secret);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) throw new Error("Invalid broker credentials.");
+  const manifest = JSON.parse(
+    fs17.readFileSync(path19.join(endpoint.directory, "manifest.json"), "utf8")
+  );
+  if (manifest.version !== 1 || !matchesProcess(manifest.rootPid, manifest.rootStartTime))
+    throw new Error("The root worker broker is unavailable. Saved work was not relaunched.");
+  return manifest;
+}
+function signature(endpoint, spec) {
+  return createHmac("sha256", endpoint.secret).update(JSON.stringify(spec)).digest("hex");
+}
+function readBrokerJob(endpoint, id) {
+  const envelope = JSON.parse(fs17.readFileSync(brokerPath(endpoint, "jobs", id), "utf8"));
+  const spec = envelope.spec;
+  if (spec?.version !== 1 || spec.id !== id || typeof envelope.mac !== "string" || signature(endpoint, spec) !== envelope.mac)
+    throw new Error("Invalid authenticated broker job.");
+  return spec;
+}
+function listBrokerJobs(endpoint, pendingOnly = false) {
+  readManifest(endpoint);
+  const ready = path19.join(endpoint.directory, "ready");
+  if (!fs17.existsSync(ready)) return [];
+  return fs17.readdirSync(ready).filter(
+    (file) => /^[a-f0-9]{64}\.json$/.test(file) && (!pendingOnly || !fs17.existsSync(brokerPath(endpoint, "finished", file.slice(0, -5))))
+  ).map((file) => readBrokerJob(endpoint, file.slice(0, -5)));
+}
+function submitBrokerJob(endpoint, input, preparedToken) {
+  const manifest = readManifest(endpoint);
+  const id = createHash2("sha256").update(JSON.stringify([input.ownerToken, input.toolCallId, input.taskIndex])).digest("hex");
+  const ready = brokerPath(endpoint, "ready", id);
+  if (fs17.existsSync(ready)) {
+    const previous = readBrokerJob(endpoint, id);
+    if (previous.name !== input.name || previous.task.task !== input.task.task)
+      throw new Error("Broker submission identity conflicts with existing work.");
+    return { id, token: previous.token, name: previous.name, status: "queued" };
+  }
+  const store = openTreeConcurrencyStore(manifest.concurrencyDirectory);
+  const parent = store.get(input.ownerToken);
+  if (!parent || parent.pid !== process.pid || !store.isProcessAlive(parent))
+    throw new Error("Only the running owner worker may submit nested work.");
+  const token = preparedToken ?? store.enqueue(input.name, input.ownerToken);
+  const spec = JSON.parse(JSON.stringify({ ...input, submittedAt: Date.now(), version: 1, id, token }));
+  const reservation = store.get(token);
+  if (!reservation || reservation.parentToken !== input.ownerToken || reservation.name !== input.name)
+    throw new Error("Broker reservation does not belong to the submitting worker.");
+  try {
+    writeExclusive(brokerPath(endpoint, "jobs", id), { spec, mac: signature(endpoint, spec) });
+    writeExclusive(ready, { id });
+  } catch (error) {
+    store.stopSubtree(token);
+    store.release(token);
+    throw error;
+  }
+  return { id, token, name: input.name, status: "queued" };
+}
+function readBrokerResult(endpoint, id) {
+  const file = brokerPath(endpoint, "results", id);
+  if (!fs17.existsSync(brokerPath(endpoint, "finished", id))) return void 0;
+  const stored = JSON.parse(fs17.readFileSync(file, "utf8"));
+  if (stored.version !== 1 || stored.id !== id) throw new Error("Invalid broker result.");
+  return stored.result;
+}
+function persistBrokerResult(endpoint, id, result) {
+  if (fs17.existsSync(brokerPath(endpoint, "finished", id))) return;
+  const compact = compactSingleResultForDurableDetails(result);
+  if (!compact.errorMessage && result.stderr && isResultError(result)) compact.errorMessage = result.stderr;
+  writeExclusive(brokerPath(endpoint, "results", id), { version: 1, id, result: compact });
+  writeExclusive(brokerPath(endpoint, "finished", id), { id });
+}
+async function watchBrokerJob(endpoint, id, signal, onLead) {
+  const seen = /* @__PURE__ */ new Set();
+  for (; ; ) {
+    signal?.throwIfAborted();
+    const leads = path19.join(endpoint.directory, "leads", id);
+    if (onLead && fs17.existsSync(leads)) {
+      const spec = readBrokerJob(endpoint, id);
+      const store = openTreeConcurrencyStore(readManifest(endpoint).concurrencyDirectory);
+      const parent = store.get(spec.ownerToken);
+      for (const file of fs17.readdirSync(leads)) {
+        if (seen.has(file)) continue;
+        seen.add(file);
+        const event = JSON.parse(fs17.readFileSync(path19.join(leads, file), "utf8"));
+        if (parent?.status === "running" && parent.pid === process.pid && event.ownerPid === process.pid)
+          onLead(String(event.message));
+      }
+    }
+    const result = readBrokerResult(endpoint, id);
+    if (result) return result;
+    readManifest(endpoint);
+    await delay(25, void 0, { signal });
+  }
+}
+function ackBrokerJob(endpoint, id) {
+  const file = brokerPath(endpoint, "acks", id);
+  if (!fs17.existsSync(file)) writeExclusive(file, { id, at: Date.now() });
+}
+
+// broker/contracts.ts
+var BROKER_DIR_ENV = "PI_SUBAGENT_BROKER_DIR";
+var BROKER_SECRET_ENV = "PI_SUBAGENT_BROKER_SECRET";
+
+// broker/commands.ts
+import * as fs18 from "node:fs";
+import * as path20 from "node:path";
+import { createHash as createHash3, createHmac as createHmac2, randomUUID as randomUUID6 } from "node:crypto";
+import { setTimeout as delay2 } from "node:timers/promises";
+async function steerBrokerJob(endpoint, ownerToken, targetToken, message) {
+  const manifest = readManifest(endpoint);
+  const target = openTreeConcurrencyStore(manifest.concurrencyDirectory).get(targetToken);
+  const id = createHash3("sha256").update(randomUUID6()).digest("hex");
+  const request = { id, ordered: true, ownerToken, targetToken, message };
+  const mac = createHmac2("sha256", endpoint.secret).update(JSON.stringify(request)).digest("hex");
+  commitCommand(endpoint, id, { request, mac });
+  if (target?.status === "queued") return true;
+  const reply = path20.join(endpoint.directory, "command-results", `${id}.json`);
+  for (; ; ) {
+    if (fs18.existsSync(reply)) {
+      try {
+        return JSON.parse(fs18.readFileSync(reply, "utf8")).accepted === true;
+      } catch {
+      }
+    }
+    readManifest(endpoint);
+    await delay2(25);
+  }
+}
+async function sendBrokerLead(endpoint, senderToken, message) {
+  readManifest(endpoint);
+  const id = createHash3("sha256").update(randomUUID6()).digest("hex");
+  const request = { id, ordered: true, kind: "lead", senderToken, message };
+  const mac = createHmac2("sha256", endpoint.secret).update(JSON.stringify(request)).digest("hex");
+  commitCommand(endpoint, id, { request, mac });
+  const reply = path20.join(endpoint.directory, "command-results", `${id}.json`);
+  const deadline = Date.now() + 3e4;
+  while (Date.now() < deadline) {
+    if (fs18.existsSync(reply)) {
+      try {
+        return JSON.parse(fs18.readFileSync(reply, "utf8")).accepted === true;
+      } catch {
+      }
+    }
+    readManifest(endpoint);
+    await delay2(25);
+  }
+  return false;
+}
+function syncDirectory(directory) {
+  if (process.platform === "win32") return;
+  const fd = fs18.openSync(directory, "r");
+  try {
+    fs18.fsyncSync(fd);
+  } finally {
+    fs18.closeSync(fd);
+  }
+}
+function commitCommand(endpoint, id, envelope) {
+  writeExclusive(path20.join(endpoint.directory, "commands", `${id}.json`), envelope);
+  writeExclusive(path20.join(endpoint.directory, "command-ready", `${id}.json`), { id });
+  syncDirectory(path20.join(endpoint.directory, "commands"));
+  syncDirectory(path20.join(endpoint.directory, "command-ready"));
+  const fd = fs18.openSync(path20.join(endpoint.directory, "command-order"), "a", 384);
+  try {
+    const record3 = `
+${id}
+`;
+    if (fs18.writeSync(fd, record3) !== Buffer.byteLength(record3)) throw new Error("Incomplete broker order write.");
+    fs18.fsyncSync(fd);
+  } finally {
+    fs18.closeSync(fd);
+  }
+  syncDirectory(endpoint.directory);
+}
+var pending = /* @__PURE__ */ new WeakMap();
+function processBrokerCommands(endpoint, store, handles) {
+  let active = pending.get(handles);
+  if (!active) pending.set(handles, active = /* @__PURE__ */ new Map());
+  const directory = path20.join(endpoint.directory, "command-ready");
+  if (!fs18.existsSync(directory)) return;
+  const ready = fs18.readdirSync(directory).filter(
+    (file) => /^[a-f0-9]{64}\.json$/.test(file) && !fs18.existsSync(path20.join(endpoint.directory, "command-results", file))
+  );
+  const orderFile = path20.join(endpoint.directory, "command-order");
+  const log = fs18.existsSync(orderFile) ? fs18.readFileSync(orderFile, "utf8") : "";
+  const logged = log.slice(0, log.lastIndexOf("\n") + 1).split("\n").filter((id) => /^[a-f0-9]{64}$/.test(id)).map((id) => `${id}.json`);
+  const legacy = ready.filter((file) => {
+    const { request } = JSON.parse(fs18.readFileSync(path20.join(endpoint.directory, "commands", file), "utf8"));
+    return request.ordered !== true;
+  }).sort(
+    (a, b) => fs18.statSync(path20.join(directory, a)).mtimeMs - fs18.statSync(path20.join(directory, b)).mtimeMs || a.localeCompare(b)
+  );
+  const blocked = /* @__PURE__ */ new Set();
+  for (const file of /* @__PURE__ */ new Set([...legacy, ...logged])) {
+    if (!fs18.existsSync(path20.join(directory, file))) continue;
+    const reply = path20.join(endpoint.directory, "command-results", file);
+    if (fs18.existsSync(reply)) continue;
+    const { request, mac } = JSON.parse(fs18.readFileSync(path20.join(endpoint.directory, "commands", file), "utf8"));
+    const expected = createHmac2("sha256", endpoint.secret).update(JSON.stringify(request)).digest("hex");
+    if (mac !== expected) throw new Error("Invalid broker command credentials.");
+    const lead = request.kind === "lead";
+    const sender = lead ? store.get(request.senderToken) : void 0;
+    const target = store.get(lead ? sender?.parentToken ?? "" : request.targetToken);
+    if (!target || (lead ? sender?.status !== "running" || target.status !== "running" : target.parentToken !== request.ownerToken) || ["stopping", "canceled", "released", "rejected", "parking", "suspended", "waking"].includes(target.status)) {
+      writeExclusive(reply, { accepted: false });
+      if (target && active.get(target.token) === file) active.delete(target.token);
+      continue;
+    }
+    if (blocked.has(target.token) || active.has(target.token)) continue;
+    blocked.add(target.token);
+    const handle = handles.get(target.token);
+    if (!handle) {
+      if (lead) writeExclusive(reply, { accepted: false });
+      continue;
+    }
+    if (lead) store.markWaiting(target.token, false);
+    active.set(target.token, file);
+    const finish = (accepted) => {
+      if (!fs18.existsSync(reply)) writeExclusive(reply, { accepted });
+    };
+    void Promise.resolve().then(() => {
+      if (fs18.existsSync(reply)) return false;
+      const current = store.get(target.token);
+      if (!current || ["stopping", "canceled", "released", "rejected", "parking", "suspended", "waking"].includes(current.status) || lead && (current.status !== "running" || store.get(request.senderToken)?.status !== "running"))
+        return false;
+      return handle.steer(lead ? `Message from subagent ${sender.name}:
+${request.message}` : request.message);
+    }).then(
+      (accepted) => finish(accepted !== false),
+      () => finish(false)
+    ).finally(() => {
+      if (active.get(target.token) === file) active.delete(target.token);
+    });
+  }
+}
+
+// runner/tree-admission.ts
+import { setTimeout as delay3 } from "node:timers/promises";
+var TreeAdmissionError = class extends Error {
+};
+var TreeWorkerAdmission = class _TreeWorkerAdmission {
+  constructor(store, name, parentToken, options = {}) {
+    this.store = store;
+    this.name = name;
+    this.parentToken = parentToken;
+    this.currentToken = options.existingToken ?? store.enqueue(name, parentToken);
+    this.brokerEndpoint = options.brokerEndpoint;
+  }
+  store;
+  name;
+  parentToken;
+  currentToken;
+  released = false;
+  bound = false;
+  boundPid;
+  brokerEndpoint;
+  static adopt(store, token, brokerEndpoint) {
+    const entry = store.get(token);
+    if (!entry) throw new TreeAdmissionError(`Unknown broker worker token: ${token}`);
+    return new _TreeWorkerAdmission(store, entry.name, entry.parentToken, { existingToken: token, brokerEndpoint });
+  }
+  get status() {
+    return this.store.get(this.currentToken)?.status;
+  }
+  get parkingRequested() {
+    return this.status === "parking";
+  }
+  requestPark() {
+    return !!this.brokerEndpoint && this.store.requestPark(this.currentToken);
+  }
+  /** Keep the logical token and its descendants across an unloaded process attempt. */
+  exited(pid) {
+    try {
+      this.store.release(this.currentToken, pid);
+      if (this.boundPid !== pid) return;
+      this.bound = false;
+      this.boundPid = void 0;
+      this.released = !["suspended", "waking"].includes(this.status ?? "");
+    } catch (error) {
+      console.error("[pi-subagent] Could not confirm worker exit; reservation retained:", error);
+    }
+  }
+  get directory() {
+    return this.store.directory;
+  }
+  get token() {
+    return this.currentToken;
+  }
+  claim() {
+    return this.store.claim(this.currentToken);
+  }
+  get reason() {
+    return this.store.get(this.currentToken)?.reason;
+  }
+  get canceled() {
+    const status = this.store.get(this.currentToken)?.status;
+    return status === "canceled" || status === "stopping";
+  }
+  async ensure(signal) {
+    signal?.throwIfAborted();
+    if (this.bound && !this.released)
+      throw new Error("Previous worker process has not exited; refusing to spawn a retry.");
+    if (this.released) {
+      this.currentToken = this.store.enqueue(this.name, this.parentToken);
+      this.released = false;
+      this.bound = false;
+    }
+    for (; ; ) {
+      signal?.throwIfAborted();
+      if (this.status === "suspended") this.store.requestWake(this.currentToken);
+      const status = this.claim();
+      if (status === "running") return;
+      if (status !== "queued") throw new TreeAdmissionError(this.reason ?? `Global worker admission ${status}.`);
+      await delay3(25, void 0, { signal });
+    }
+  }
+  bindPid(pid) {
+    this.bound = true;
+    this.boundPid = pid;
+    this.store.bindPid(this.currentToken, pid);
+    return this.store.get(this.currentToken)?.status === "running";
+  }
+  markWaiting(waiting) {
+    this.store.markWaiting(this.currentToken, waiting);
+  }
+  stop() {
+    try {
+      this.store.stopSubtree(this.currentToken);
+    } catch (error) {
+      console.error("[pi-subagent] Global stop barrier unavailable; admission remains blocked:", error);
+    }
+  }
+  /** The store refuses to free a token while its bound PID is still alive. */
+  release() {
+    try {
+      this.store.release(this.currentToken);
+      this.released = !["suspended", "waking"].includes(this.status ?? "");
+    } catch (error) {
+      console.error("[pi-subagent] Global worker release failed; reservation retained:", error);
+    }
+  }
+};
+
+// extension/completion.ts
+function explicitlyStopped(state, result) {
+  const submittedAt = result.submittedAt ?? result.startedAt;
+  if (!isResultError(result) || !result.name || !state.currentNamesFile || submittedAt === void 0) return false;
+  try {
+    return (readWorkerStops(state.currentNamesFile).get(result.name) ?? -1) >= submittedAt;
+  } catch (error) {
+    console.error("[pi-subagent] Cannot check explicit stop marker:", error);
+    return false;
+  }
+}
+function publishCompletion(state, result, generation, executionKey, brokerJobId, interruptEpoch = state.interruptEpoch ?? 0) {
+  const replay = () => publishCompletion(state, result, generation, executionKey, brokerJobId, interruptEpoch);
+  if (deferDuringReload(state, generation, replay)) return;
+  if (!state.sessionActive || generation !== state.lifecycleGeneration) return;
+  const failed2 = isResultError(result);
+  const output = failed2 ? result.errorMessage || result.stderr || getFinalOutput(result.messages, result.finalOutput) : getFinalOutput(result.messages, result.finalOutput);
+  const stored = failed2 && !result.errorMessage && result.stderr ? { ...result, errorMessage: result.stderr } : result;
+  const content = `Subagent ${result.name ?? result.agent} ${failed2 ? "failed" : "finished"}:
+${output || "(no output)"}`;
+  const details = Object.assign(
+    buildSubagentDetails("single", DEFAULT_DELEGATION_MODE, null, [stored]),
+    executionKey ? { asyncJobId: executionKey.jobId, asyncTaskIndex: executionKey.taskIndex } : {},
+    brokerJobId ? { brokerJobId } : {}
+  );
+  const deliveryId = retainCompletionDelivery(state, generation);
+  let delivered = false;
+  const deliver = (interrupted = false) => {
+    if (state.pendingCompletionDeliveries.get(deliveryId) !== generation || delivered && !interrupted) return;
+    let messageQueued = false;
+    try {
+      const silent = interrupted || interruptEpoch !== (state.interruptEpoch ?? 0) || explicitlyStopped(state, result);
+      state.pi.sendMessage(
+        {
+          customType: SUBAGENT_COMPLETION_TYPE,
+          content: silent ? `Subagent ${result.name} stopped as requested.` : content,
+          display: !silent,
+          details: Object.assign(details, { asyncDeliveryId: deliveryId }, silent ? { silentStopped: true } : {})
+        },
+        silent ? { triggerTurn: false } : { deliverAs: "steer", triggerTurn: true }
+      );
+      delivered = true;
+      messageQueued = !silent;
+      if (silent) releaseCompletionDelivery(state, deliveryId, generation);
+    } catch (error) {
+      releaseCompletionDelivery(state, deliveryId, generation);
+      console.error("[pi-subagent] Completion delivery failed:", error);
+    } finally {
+      state.onBackgroundChanged?.(messageQueued);
+    }
+  };
+  (state.pendingCompletionInterrupts ??= /* @__PURE__ */ new Map()).set(deliveryId, () => deliver(true));
+  scheduleSessionTask(state, () => deliver(), 0, false, true);
+}
+
+// storage/process-registry.ts
+var RUNTIME_PROTOCOL = 1;
+function processRegistry(name, create) {
+  const key = /* @__PURE__ */ Symbol.for(`pi-subagent.runtime.v${RUNTIME_PROTOCOL}.${name}`);
+  const existing = Reflect.get(globalThis, key);
+  if (typeof existing === "object" && existing !== null) return existing;
+  const created = create();
+  Reflect.set(globalThis, key, created);
+  return created;
+}
+
+// extension/broker-jobs.ts
+var BROKER_CONSUMED_ENTRY = "pi-subagent-broker-consumed";
+var watches = processRegistry("broker-watches", () => /* @__PURE__ */ new WeakMap());
+function inheritedBrokerEndpoint() {
+  const directory = process.env[BROKER_DIR_ENV], secret = process.env[BROKER_SECRET_ENV];
+  if (!directory && !secret) return void 0;
+  if (!directory || !secret) throw new Error("Incomplete root broker metadata. No nested workers were launched.");
+  return { directory, secret };
+}
+function detachBrokerJobs(state) {
+  for (const controller of watches.get(state) ?? []) controller.abort(new Error("Broker watch detached for parking."));
+  watches.delete(state);
+  state.backgroundJobs.clear();
+}
+async function watchOwnedBrokerJob(state, endpoint, spec, signal) {
+  const controller = new AbortController();
+  let controllers = watches.get(state);
+  if (!controllers) watches.set(state, controllers = /* @__PURE__ */ new Set());
+  controllers.add(controller);
+  try {
+    return await watchBrokerJob(
+      endpoint,
+      spec.id,
+      signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
+      (message) => notifyLead(state, `Message from subagent ${spec.name}:
+${message}`)
+    );
+  } finally {
+    controllers.delete(controller);
+  }
+}
+function brokerProxyHandle(endpoint, spec) {
+  return { steer: (message) => steerBrokerJob(endpoint, spec.ownerToken, spec.token, message) };
+}
+function consumedIds(ctx) {
+  const consumed = /* @__PURE__ */ new Set();
+  for (const entry of branchEntries(ctx)) {
+    const message = sessionEntryMessage(entry);
+    if (message?.role === "custom") {
+      const details = message.details;
+      if (details && typeof details === "object" && "brokerJobId" in details && typeof details.brokerJobId === "string")
+        consumed.add(details.brokerJobId);
+    }
+  }
+  return consumed;
+}
+async function restoreBrokerJobs(state, ctx) {
+  if (state.currentDepth === 0) return false;
+  const endpoint = inheritedBrokerEndpoint(), ownerToken = process.env[WORKER_TOKEN_ENV];
+  if (!endpoint || !ownerToken) return false;
+  const jobs = listBrokerJobs(endpoint).filter((spec) => spec.ownerToken === ownerToken);
+  const consumed = consumedIds(ctx);
+  let restored = false;
+  for (const spec of jobs) {
+    if (consumed.has(spec.id)) {
+      ackBrokerJob(endpoint, spec.id);
+      continue;
+    }
+    restored = true;
+    const key = `broker:${spec.id}`;
+    if (state.backgroundJobs.has(key)) continue;
+    const generation = state.lifecycleGeneration;
+    const id = state.nextActiveSubagentId++;
+    state.activeSubagents.set(id, {
+      name: spec.name,
+      agent: spec.task.agent,
+      task: spec.task.task,
+      handle: brokerProxyHandle(endpoint, spec)
+    });
+    if (spec.resumeSession) state.activeResumeNames.add(spec.name);
+    startBackground(
+      state,
+      key,
+      [spec.name],
+      async (signal) => {
+        const result = await watchOwnedBrokerJob(state, endpoint, spec, signal);
+        publishCompletion(state, result, generation, { jobId: spec.toolCallId, taskIndex: spec.taskIndex }, spec.id);
+        return {
+          content: [{ type: "text", text: result.finalOutput ?? "" }],
+          details: buildSubagentDetails("single", DEFAULT_DELEGATION_MODE, null, [result])
+        };
+      },
+      async () => {
+        if (generation !== state.lifecycleGeneration) return;
+        state.activeSubagents.delete(id);
+        state.activeResumeNames.delete(spec.name);
+      }
+    );
+  }
+  return restored;
+}
+
+// extension/async-jobs.ts
+var deliveryCounts = /* @__PURE__ */ new WeakMap();
+function pendingCount(state) {
+  const map = state.pendingCompletionDeliveries ??= /* @__PURE__ */ new Map();
+  const cached = deliveryCounts.get(map);
+  if (cached?.generation === state.lifecycleGeneration && cached.size === map.size) return cached.count;
+  let count = 0;
+  for (const generation of map.values()) if (generation === state.lifecycleGeneration) count++;
+  deliveryCounts.set(map, { generation: state.lifecycleGeneration, size: map.size, count });
+  return count;
+}
+function recordCount(state, count) {
+  deliveryCounts.set(state.pendingCompletionDeliveries, {
+    generation: state.lifecycleGeneration,
+    size: state.pendingCompletionDeliveries.size,
+    count
+  });
+}
+function emitBackgroundCount(state) {
+  state.onBackgroundChanged?.();
+  if (state.currentDepth > 0) {
+    const running = state.backgroundJobs.size + pendingCount(state);
+    if (state.latestSessionCtx?.mode === "rpc") {
+      state.latestSessionCtx.ui.setStatus("pi-subagent-background", String(running));
+      return;
+    }
+    process.stdout.write(`${JSON.stringify({ type: "subagent_background", running })}
+`);
+  }
+}
+function retainCompletionDelivery(state, generation) {
+  const token = randomUUID7();
+  const count = pendingCount(state);
+  state.pendingCompletionDeliveries.set(token, generation);
+  recordCount(state, count + Number(generation === state.lifecycleGeneration));
+  emitBackgroundCount(state);
+  return token;
+}
+function releaseCompletionDelivery(state, token, generation) {
+  if (generation !== state.lifecycleGeneration || state.pendingCompletionDeliveries?.get(token) !== generation) return;
+  const count = pendingCount(state);
+  state.pendingCompletionDeliveries.delete(token);
+  state.pendingCompletionInterrupts?.delete(token);
+  recordCount(state, count - 1);
+  emitBackgroundCount(state);
+}
+function registerAsyncDeliveryEvents(state) {
+  state.pi.on("agent_before_settle", async (event, ctx) => {
+    if (ctx.mode !== "print" && ctx.mode !== "json") return;
+    if (event.outcome === "aborted" || event.context.pendingMessages.length > 0) return;
+    const generation = state.lifecycleGeneration;
+    const signal = ctx.signal;
+    while (state.sessionActive && generation === state.lifecycleGeneration && !signal?.aborted && (state.backgroundJobs.size > 0 || pendingCount(state) > 0)) {
+      let wake;
+      try {
+        const queued = await new Promise((resolve13) => {
+          state.onBackgroundChanged = (messageQueued = false) => resolve13(messageQueued);
+          wake = () => resolve13(false);
+          signal?.addEventListener("abort", wake, { once: true });
+        });
+        if (queued) return;
+      } finally {
+        state.onBackgroundChanged = void 0;
+        if (wake) signal?.removeEventListener("abort", wake);
+      }
+    }
+  });
+  state.pi.on("context", (event) => {
+    const messages = event.messages.filter(
+      (message) => !(message.role === "custom" && message.customType === SUBAGENT_COMPLETION_TYPE && message.details && typeof message.details === "object" && "silentStopped" in message.details && message.details.silentStopped === true)
+    );
+    if (messages.length !== event.messages.length) return { messages };
+  });
+  state.pi.on("message_start", (event) => {
+    const message = event.message;
+    if (!state.sessionActive || message.role !== "custom" || message.customType !== SUBAGENT_COMPLETION_TYPE) return;
+    const details = message.details;
+    if (!details || typeof details !== "object" || !("asyncDeliveryId" in details)) return;
+    if ("brokerJobId" in details && typeof details.brokerJobId === "string") {
+      state.pi.appendEntry(BROKER_CONSUMED_ENTRY, { id: details.brokerJobId });
+      const endpoint = inheritedBrokerEndpoint();
+      if (endpoint) ackBrokerJob(endpoint, details.brokerJobId);
+    }
+    if (typeof details.asyncDeliveryId !== "string") return;
+    releaseCompletionDelivery(state, details.asyncDeliveryId, state.lifecycleGeneration);
+  });
+}
+function notifyLead(state, content, generation = state.lifecycleGeneration, interruptEpoch = state.interruptEpoch ?? 0) {
+  if (deferDuringReload(state, generation, () => notifyLead(state, content, generation, interruptEpoch))) return;
+  if (!state.sessionActive || state.lifecycleGeneration !== generation || (state.interruptEpoch ?? 0) !== interruptEpoch)
+    return;
+  state.pi.sendMessage(
+    { customType: SUBAGENT_MESSAGE_TYPE, content, display: true, details: void 0 },
+    {
+      deliverAs: "steer",
+      triggerTurn: true
+    }
+  );
+  state.onBackgroundChanged?.(true);
+}
+function startBackground(state, key, names, run, cleanup) {
+  const generation = state.lifecycleGeneration;
+  const interruptEpoch = state.interruptEpoch ?? 0;
+  const controller = new AbortController();
+  const job = { names, controller, promise: Promise.resolve() };
+  state.backgroundJobs.set(key, job);
+  emitBackgroundCount(state);
+  let execution;
+  try {
+    execution = run(controller.signal);
+  } catch (error) {
+    execution = Promise.reject(error);
+  }
+  job.promise = execution.then(() => void 0).catch((error) => {
+    notifyLead(
+      state,
+      `Subagent job ${names.join(", ") || key} failed: ${error instanceof Error ? error.message : String(error)}`,
+      generation,
+      interruptEpoch
+    );
+  }).finally(async () => {
+    try {
+      await cleanup?.();
+    } catch (error) {
+      console.error("[pi-subagent] Background cleanup failed:", error);
+    }
+    if (state.backgroundJobs.get(key) !== job) return;
+    state.backgroundJobs.delete(key);
+    if (generation !== state.lifecycleGeneration) return;
+    state.activeSubagentUsageSummaries.delete(key);
+    emitBackgroundCount(state);
+    updateCombinedUsageStatus(state);
+  });
+}
+async function stopBackgroundJobs(state) {
+  const generation = state.lifecycleGeneration;
+  const jobs = Array.from(state.backgroundJobs.entries());
+  for (const [, job] of jobs) job.controller.abort();
+  await Promise.allSettled(jobs.map(([, job]) => job.promise));
+  for (const [key, job] of jobs) {
+    if (state.backgroundJobs.get(key) === job) state.backgroundJobs.delete(key);
+  }
+  if (generation === state.lifecycleGeneration) emitBackgroundCount(state);
+}
+
+// extension/policy.ts
+var DEFAULT_MAX_DELEGATION_DEPTH = 3;
+var DEFAULT_PREVENT_CYCLE_DELEGATION = true;
+var DEFAULT_PROJECT_AGENT_CONFIRMATION = "ask";
+var SUBAGENT_DEPTH_ENV = "PI_SUBAGENT_DEPTH";
+var SUBAGENT_MAX_DEPTH_ENV = "PI_SUBAGENT_MAX_DEPTH";
+var SUBAGENT_STACK_ENV = "PI_SUBAGENT_STACK";
+var SUBAGENT_PREVENT_CYCLES_ENV = "PI_SUBAGENT_PREVENT_CYCLES";
+var SUBAGENT_CONFIRM_PROJECT_AGENTS_ENV = "PI_SUBAGENT_CONFIRM_PROJECT_AGENTS";
+function parseProjectAgentConfirmationSetting(raw) {
+  if (raw === void 0) return DEFAULT_PROJECT_AGENT_CONFIRMATION;
+  const parsedBoolean = parseBoolean(raw);
+  if (parsedBoolean === true) return "ask";
+  if (parsedBoolean === false) return "never";
+  if (typeof raw !== "string") return null;
+  const normalized = raw.trim().toLowerCase();
+  if (["ask", "prompt", "once"].includes(normalized)) return "ask";
+  if (["never", "allow", "skip"].includes(normalized)) return "never";
+  if (["session", "remember", "yes-for-session"].includes(normalized)) {
+    return "session";
+  }
+  return null;
+}
+function resolveProjectAgentConfirmationSetting(raw) {
+  const parsed = parseProjectAgentConfirmationSetting(raw);
+  if (raw !== void 0 && parsed === null) {
+    console.warn(
+      `[pi-subagent] Ignoring invalid ${SUBAGENT_CONFIRM_PROJECT_AGENTS_ENV}="${String(raw)}". Expected one of: true, false, ask, never, session.`
+    );
+  }
+  return parsed ?? DEFAULT_PROJECT_AGENT_CONFIRMATION;
+}
+function getProjectAgentConfirmationSetting(settings) {
+  return resolveProjectAgentConfirmationSetting(configuredEnv(SUBAGENT_CONFIRM_PROJECT_AGENTS_ENV, settings));
+}
+function parseAgentStack(raw) {
+  if (raw === void 0) return [];
+  if (typeof raw !== "string") return null;
+  if (!raw.trim()) return [];
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed)) return null;
+  if (!parsed.every((value) => typeof value === "string")) return null;
+  return parsed.map((value) => value.trim()).filter((value) => value.length > 0);
+}
+function getMaxDepthFlagFromArgv(argv) {
+  for (let i = 2; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--subagent-max-depth") {
+      return argv[i + 1] ?? "";
+    }
+    if (arg.startsWith("--subagent-max-depth=")) {
+      return arg.slice("--subagent-max-depth=".length);
+    }
+  }
+  return null;
+}
+function getPreventCyclesFlagFromArgv(argv) {
+  for (let i = 2; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--subagent-prevent-cycles") {
+      const maybeValue = argv[i + 1];
+      if (maybeValue !== void 0 && !maybeValue.startsWith("--")) {
+        return maybeValue;
+      }
+      return true;
+    }
+    if (arg === "--no-subagent-prevent-cycles") return false;
+    if (arg.startsWith("--subagent-prevent-cycles=")) {
+      return arg.slice("--subagent-prevent-cycles=".length);
+    }
+  }
+  return null;
+}
+function resolveDelegationDepthConfig(pi, settings) {
+  const depthRaw = process.env[SUBAGENT_DEPTH_ENV];
+  const parsedDepth = parseNonNegativeInt(depthRaw);
+  if (depthRaw !== void 0 && parsedDepth === null) {
+    console.warn(
+      `[pi-subagent] Ignoring invalid ${SUBAGENT_DEPTH_ENV}="${depthRaw}". Expected a non-negative integer.`
+    );
+  }
+  const currentDepth = parsedDepth ?? 0;
+  const stackRaw = process.env[SUBAGENT_STACK_ENV];
+  const ancestorAgentStack = parseAgentStack(stackRaw);
+  if (stackRaw !== void 0 && ancestorAgentStack === null) {
+    console.warn(`[pi-subagent] Ignoring invalid ${SUBAGENT_STACK_ENV} value. Expected a JSON array of agent names.`);
+  }
+  const envMaxDepthRaw = configuredEnv(SUBAGENT_MAX_DEPTH_ENV, settings);
+  const envMaxDepth = parseNonNegativeInt(envMaxDepthRaw);
+  if (envMaxDepthRaw !== void 0 && envMaxDepth === null) {
+    console.warn(
+      `[pi-subagent] Ignoring invalid ${SUBAGENT_MAX_DEPTH_ENV}="${envMaxDepthRaw}". Expected a non-negative integer.`
+    );
+  }
+  const argvFlagRaw = getMaxDepthFlagFromArgv(process.argv);
+  const argvFlagMaxDepth = argvFlagRaw !== null ? parseNonNegativeInt(argvFlagRaw) : null;
+  if (argvFlagRaw !== null && argvFlagMaxDepth === null) {
+    console.warn(
+      `[pi-subagent] Ignoring invalid --subagent-max-depth value "${argvFlagRaw}". Expected a non-negative integer.`
+    );
+  }
+  const runtimeFlagValue = pi.getFlag("subagent-max-depth");
+  const runtimeFlagMaxDepth = typeof runtimeFlagValue === "string" ? parseNonNegativeInt(runtimeFlagValue) : null;
+  if (argvFlagRaw === null && typeof runtimeFlagValue === "string" && runtimeFlagMaxDepth === null) {
+    console.warn(
+      `[pi-subagent] Ignoring invalid --subagent-max-depth value "${runtimeFlagValue}". Expected a non-negative integer.`
+    );
+  }
+  const envPreventCyclesRaw = configuredEnv(SUBAGENT_PREVENT_CYCLES_ENV, settings);
+  const envPreventCycles = parseBoolean(envPreventCyclesRaw);
+  if (envPreventCyclesRaw !== void 0 && envPreventCycles === null) {
+    console.warn(
+      `[pi-subagent] Ignoring invalid ${SUBAGENT_PREVENT_CYCLES_ENV}="${envPreventCyclesRaw}". Expected true/false.`
+    );
+  }
+  const argvPreventCyclesRaw = getPreventCyclesFlagFromArgv(process.argv);
+  const argvPreventCycles = typeof argvPreventCyclesRaw === "boolean" ? argvPreventCyclesRaw : parseBoolean(argvPreventCyclesRaw);
+  if (typeof argvPreventCyclesRaw === "string" && argvPreventCycles === null) {
+    console.warn(
+      `[pi-subagent] Ignoring invalid --subagent-prevent-cycles value "${argvPreventCyclesRaw}". Expected true/false.`
+    );
+  }
+  const runtimePreventCyclesRaw = pi.getFlag("subagent-prevent-cycles");
+  const runtimePreventCycles = parseBoolean(runtimePreventCyclesRaw);
+  if (argvPreventCyclesRaw === null && runtimePreventCyclesRaw !== void 0 && runtimePreventCycles === null) {
+    console.warn(
+      `[pi-subagent] Ignoring invalid --subagent-prevent-cycles value "${String(runtimePreventCyclesRaw)}". Expected true/false.`
+    );
+  }
+  const flagMaxDepth = argvFlagMaxDepth ?? runtimeFlagMaxDepth;
+  const requestedMaxDepth = flagMaxDepth ?? envMaxDepth ?? DEFAULT_MAX_DELEGATION_DEPTH;
+  const maxDepth = currentDepth > 0 && envMaxDepth !== null ? Math.min(requestedMaxDepth, envMaxDepth) : requestedMaxDepth;
+  const preventCycles = currentDepth > 0 && envPreventCycles === true || (argvPreventCycles ?? runtimePreventCycles ?? envPreventCycles ?? DEFAULT_PREVENT_CYCLE_DELEGATION);
+  return {
+    currentDepth,
+    maxDepth,
+    canDelegate: currentDepth < maxDepth,
+    ancestorAgentStack: ancestorAgentStack ?? [],
+    preventCycles
+  };
+}
+function filterAgentsForCurrentLayer(agents, currentDepth, maxDepth) {
+  const targetDepth = currentDepth + 1;
+  return agents.filter((agent) => isAgentEnabledAtLayer(agent, targetDepth, maxDepth));
+}
+function filterAgentsForPrompt(agents, currentDepth, maxDepth, delegationStack, preventCycles) {
+  return filterAdvertisedAgents(agents, currentDepth + 1, maxDepth, delegationStack, preventCycles);
+}
+function formatAgentNames(agents) {
+  return agents.map((a) => `${a.name} (${a.source})`).join(", ") || "none";
+}
+function getRequestedProjectAgents(agents, requestedNames) {
+  return Array.from(requestedNames).map((name) => agents.find((a) => a.name === name)).filter((a) => a?.source === "project");
+}
+async function confirmProjectAgentsIfNeeded(projectAgents, projectAgentsDir, ctx) {
+  if (projectAgents.length === 0) return "once";
+  const names = projectAgents.map((a) => a.name).join(", ");
+  const dir = projectAgentsDir ?? "(unknown)";
+  const selection = await ctx.ui.select(
+    `Run project-local agents?
+Agents: ${names}
+Source: ${dir}
+
+Project agents are repo-controlled. Only continue for trusted repositories.`,
+    ["Yes once", "Yes for this session", "No"]
+  );
+  if (selection === "Yes once") return "once";
+  if (selection === "Yes for this session") return "session";
+  return "no";
+}
+function getProjectAgentSessionKey(projectAgentsDir) {
+  return projectAgentsDir ?? "(unknown-project-agents-dir)";
+}
+function ensureSubagentToolActive(pi) {
+  const activeTools = pi.getActiveTools();
+  const wanted = [SUBAGENT_TOOL_NAME, MESSAGE_AGENT_TOOL_NAME, STOP_SUBAGENT_TOOL_NAME];
+  const missing = wanted.filter((tool) => !activeTools.includes(tool));
+  if (missing.length > 0) {
+    pi.setActiveTools([...activeTools, ...missing]);
+  }
+}
+function isRpcMode(argv) {
+  for (let i = 2; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--mode" && argv[i + 1] === "rpc") return true;
+    if (arg === "--mode=rpc") return true;
+  }
+  return false;
+}
+function hasCliInitialPrompt(argv) {
+  for (let i = 2; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "-p" || arg === "--print") return true;
+  }
+  return false;
+}
+var EXTERNAL_AGENT_TOOLS = [MESSAGE_AGENT_TOOL_NAME, DISCOVER_EXTERNAL_AGENTS_TOOL_NAME];
+function isToolAvailable(state, tool) {
+  if (state.currentDepth === 0 && EXTERNAL_AGENT_TOOLS.includes(tool)) return !state.disabled;
+  return !isSubagentToolName(tool) || tool === STOP_SUBAGENT_TOOL_NAME || state.canDelegate;
+}
+function ensureExternalAgentToolsActive(pi) {
+  const active = pi.getActiveTools();
+  const missing = EXTERNAL_AGENT_TOOLS.filter((tool) => !active.includes(tool));
+  if (missing.length > 0) pi.setActiveTools([...active, ...missing]);
+}
+
+// extension/external-agents.ts
+var MAIN_AGENT_CUSTOM_TYPE = "pi-subagent-main-agent";
+var INBOX_POLL_MS = 500;
+var STATUS_KEY = "pi-subagent-agent-name";
+function persistedName(entries) {
+  if (!Array.isArray(entries)) return void 0;
+  for (const entry of [...entries].reverse()) {
+    if (isRecord3(entry) && entry.type === "custom" && entry.customType === MAIN_AGENT_CUSTOM_TYPE) {
+      const data = entry.data;
+      if (isRecord3(data) && typeof data.name === "string") return data.name;
+    }
+  }
+  return void 0;
+}
+function formatExternalMessage(message) {
+  return `Message from external agent "${message.from}" (cwd: ${message.fromCwd}):
+${message.message}
+
+Reply with message_agent using the name "${message.from}" if a response is needed.`;
+}
+function stopMainAgent(state) {
+  const main = state.mainAgent;
+  if (!main) return;
+  clearInterval(main.timer);
+  state.mainAgent = void 0;
+  try {
+    releaseMainAgent(main.dir, main.record);
+  } catch (error) {
+    console.warn("[pi-subagent] Failed to release main agent name:", error);
+  }
+}
+async function claim(state, ctx, dir, preferred) {
+  const record3 = await claimMainAgentName(dir, {
+    preferred,
+    sessionId: state.currentSessionId,
+    cwd: ctx.cwd,
+    namesFile: state.currentNamesFile || void 0,
+    status: ctx.isIdle() ? "idle" : "running"
+  });
+  if (record3.name !== preferred) state.pi.appendEntry?.(MAIN_AGENT_CUSTOM_TYPE, { name: record3.name });
+  if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, `agent ${record3.name}`);
+  return record3;
+}
+function poll(state, generation) {
+  const main = state.mainAgent;
+  if (!main || !state.sessionActive || generation !== state.lifecycleGeneration) return;
+  try {
+    if (Date.now() - main.record.updatedAt >= HEARTBEAT_MS && !updateMainAgent(main.dir, main.record)) {
+      const ctx = state.latestSessionCtx;
+      if (ctx)
+        void claim(state, ctx, main.dir).then((record3) => {
+          if (state.mainAgent === main) main.record = record3;
+        });
+      return;
+    }
+    for (const message of takeExternalMessages(main.dir, main.record))
+      notifyLead(state, formatExternalMessage(message), generation);
+  } catch (error) {
+    console.warn("[pi-subagent] External agent inbox check failed:", error);
+  }
+}
+function setStatus(state, status) {
+  const main = state.mainAgent;
+  if (!main || main.record.status === status) return;
+  main.record.status = status;
+  try {
+    updateMainAgent(main.dir, main.record);
+  } catch {
+  }
+}
+var pendingClaims = /* @__PURE__ */ new WeakMap();
+async function syncMainAgent(state, ctx) {
+  if (state.currentDepth > 0 || state.disabled || !state.sessionActive) return stopMainAgent(state);
+  if (state.mainAgent) return;
+  const pending2 = pendingClaims.get(state);
+  if (pending2) return pending2;
+  const generation = state.lifecycleGeneration;
+  const run = (async () => {
+    try {
+      const dir = agentsDirectory(state.settings);
+      const record3 = await claim(state, ctx, dir, persistedName(ctx.sessionManager.getEntries?.()));
+      if (generation !== state.lifecycleGeneration || state.disabled) return releaseMainAgent(dir, record3);
+      const timer = setInterval(() => poll(state, generation), INBOX_POLL_MS);
+      timer.unref?.();
+      state.mainAgent = { dir, record: record3, timer };
+      ensureExternalAgentToolsActive(state.pi);
+    } catch (error) {
+      console.error("[pi-subagent] Failed to register this main agent on the machine:", error);
+    } finally {
+      pendingClaims.delete(state);
+    }
+  })();
+  pendingClaims.set(state, run);
+  return run;
+}
+function registerExternalAgents(state) {
+  state.pi.on("session_start", async (_event, ctx) => {
+    stopMainAgent(state);
+    await syncMainAgent(state, ctx);
+  });
+  state.pi.on("agent_start", () => setStatus(state, "running"));
+  state.pi.on("agent_end", () => setStatus(state, "idle"));
+  state.pi.on("session_shutdown", () => stopMainAgent(state));
+}
+function externalAgentsPrompt(state) {
+  const name = state.mainAgent?.record.name;
+  if (!name) return "";
+  return `
+
+## External agents
+
+You are the main agent "${name}". Other main agents on this machine can message you, and you can message them. Use \`discover_external_agents\` to list them by name and working directory, then \`message_agent\` with their name to coordinate, for example before using shared resources such as ports, databases, or files. Running agents are steered; idle agents wake up. Their messages reach you as steering messages naming the sender. Only main agents take part; subagents cannot be addressed from outside their tree.`;
+}
+
 // extension/schemas.ts
 import { Value } from "@sinclair/typebox/value";
 import { Type } from "@sinclair/typebox";
@@ -4438,6 +6834,10 @@ var TaskItem = Type.Object(
   },
   { additionalProperties: false }
 );
+var TaskCwd = Type.String({
+  minLength: 1,
+  description: "Optional working directory for this worker, absolute or relative to your own. Defaults to your working directory. Resumes keep the directory the worker started in."
+});
 var SubagentParams = Type.Object(
   {
     tasks: Type.Array(TaskItem, {
@@ -4496,7 +6896,7 @@ var MessageSubagentParams = Type.Object(
   },
   { additionalProperties: false }
 );
-function createIntelligenceSchemas(presets = [], settings, hasAgentTypes = true) {
+function createIntelligenceSchemas(presets = [], settings, hasAgentTypes = true, allowCwd = false) {
   const intelligence = {
     intelligence: Type.Union(
       presets.map((preset) => Type.Literal(preset.name, { description: preset.description })),
@@ -4514,13 +6914,15 @@ function createIntelligenceSchemas(presets = [], settings, hasAgentTypes = true)
   const executionTask = Type.Object({
     ...baseFields,
     agent: Type.Optional(agent),
-    ...intelligence
+    ...intelligence,
+    cwd: Type.Optional(TaskCwd)
   });
   const task = Type.Object(
     {
       ...baseFields,
       ...hasAgentTypes ? { agent } : {},
-      ...presets.length >= 2 && intelligenceEnabled(presets, settings) ? intelligence : {}
+      ...presets.length >= 2 && intelligenceEnabled(presets, settings) ? intelligence : {},
+      ...allowCwd ? { cwd: Type.Optional(TaskCwd) } : {}
     },
     { additionalProperties: false }
   );
@@ -4529,12 +6931,12 @@ function createIntelligenceSchemas(presets = [], settings, hasAgentTypes = true)
     { additionalProperties: false }
   );
   const resumes = ResumeSubagentsParams;
-  return hasAgentTypes && !(presets.length >= 2 && intelligenceEnabled(presets, settings)) ? { subagents: SubagentParams, resumes } : { subagents, resumes };
+  return hasAgentTypes && !allowCwd && !(presets.length >= 2 && intelligenceEnabled(presets, settings)) ? { subagents: SubagentParams, resumes } : { subagents, resumes };
 }
 function prepareIntelligenceArguments(args, key) {
-  if (key === "resumes" || !isRecord4(args) || !Object.hasOwn(args, key)) return args;
+  if (key === "resumes" || !isRecord3(args) || !Object.hasOwn(args, key)) return args;
   const omitNull = (item) => {
-    if (!isRecord4(item) || item.intelligence !== null) return item;
+    if (!isRecord3(item) || item.intelligence !== null) return item;
     const { intelligence: _intelligence, ...rest } = item;
     return rest;
   };
@@ -4570,11 +6972,11 @@ function findRecoveryPlanIndex(tasks, plans, presets = [], settings, hasAgentTyp
   return matches[0] ?? -1;
 }
 function prepareRecoveryArguments(args, plans, presets = [], settings, hasAgentTypes = true) {
-  if (!isRecord4(args) || !Array.isArray(args.tasks)) return args;
+  if (!isRecord3(args) || !Array.isArray(args.tasks)) return args;
   const tasks = args.tasks.map(
-    (task) => !hasAgentTypes && isRecord4(task) && task.agent === void 0 ? { ...task, agent: DEFAULT_AGENT.name } : task
+    (task) => !hasAgentTypes && isRecord3(task) && task.agent === void 0 ? { ...task, agent: DEFAULT_AGENT.name } : task
   );
-  const isTask = (task) => isRecord4(task) && typeof task.agent === "string" && typeof task.task === "string" && ["max_agents_allowed", "max_agents_in_branch", "max_subagents_allowed"].every(
+  const isTask = (task) => isRecord3(task) && typeof task.agent === "string" && typeof task.task === "string" && ["max_agents_allowed", "max_agents_in_branch", "max_subagents_allowed"].every(
     (key) => task[key] === void 0 || typeof task[key] === "number"
   );
   if (!tasks.every(isTask)) return args;
@@ -4598,7 +7000,7 @@ function validatePreparedArguments(schema, value) {
   if (Value.Check(schema, value)) return value;
   const issues = Array.from(Value.Errors(schema, value), (error) => {
     const at = "instancePath" in error && typeof error.instancePath === "string" ? error.instancePath : error.path;
-    const params = "params" in error && isRecord4(error.params) ? error.params : {};
+    const params = "params" in error && isRecord3(error.params) ? error.params : {};
     const keys = params.additionalProperties ?? params.requiredProperties;
     const properties = Array.isArray(keys) ? ` (${keys.filter((key) => typeof key === "string").join(", ")})` : "";
     return `${at || "root"}: ${error.message}${properties}`;
@@ -4632,28 +7034,28 @@ var SUBAGENT_PREVENT_CYCLES_ENV2 = "PI_SUBAGENT_PREVENT_CYCLES";
 var SUBAGENT_FALLBACK_MODEL_ENV2 = "PI_SUBAGENT_FALLBACK_MODEL";
 
 // runner/resource-paths.ts
-import * as fs13 from "node:fs";
-import * as os4 from "node:os";
-import * as path16 from "node:path";
+import * as fs19 from "node:fs";
+import * as os5 from "node:os";
+import * as path21 from "node:path";
 import { fileURLToPath } from "node:url";
 function resolveExtensionArg(value) {
   if (!value) return value;
   if (value.startsWith("npm:") || value.startsWith("git:")) return value;
-  if (value.startsWith("~/")) return path16.join(os4.homedir(), value.slice(2));
-  if (path16.isAbsolute(value)) return value;
-  const resolved = path16.resolve(process.cwd(), value);
-  return fs13.existsSync(resolved) ? resolved : value;
+  if (value.startsWith("~/")) return path21.join(os5.homedir(), value.slice(2));
+  if (path21.isAbsolute(value)) return value;
+  const resolved = path21.resolve(process.cwd(), value);
+  return fs19.existsSync(resolved) ? resolved : value;
 }
 function resolveInheritedResource(flag, value, startupCwd) {
-  if (path16.isAbsolute(value)) return value;
+  if (path21.isAbsolute(value)) return value;
   if (value.startsWith("file://")) return fileURLToPath(value);
   if (!/^[a-z]:/i.test(value) && (/^[a-z][a-z\d+.-]*:/i.test(value) || value.startsWith("git@"))) return value;
-  if (value === "~") return os4.homedir();
+  if (value === "~") return os5.homedir();
   if (value.startsWith("~/") || process.platform === "win32" && value.startsWith("~\\"))
-    return path16.join(os4.homedir(), value.slice(2));
-  if (flag === "--theme" && !/[\\/]/.test(value) && !value.endsWith(".json") && !fs13.existsSync(path16.resolve(startupCwd, value)))
+    return path21.join(os5.homedir(), value.slice(2));
+  if (flag === "--theme" && !/[\\/]/.test(value) && !value.endsWith(".json") && !fs19.existsSync(path21.resolve(startupCwd, value)))
     return value;
-  return path16.resolve(startupCwd, value);
+  return path21.resolve(startupCwd, value);
 }
 
 // runner/arguments.ts
@@ -4962,7 +7364,7 @@ function promptPreviewLines(prefix, prompt, width, theme) {
 function renderMessageResult(result, expanded, theme, context) {
   const message = context?.args?.message;
   if (context?.isError || typeof message !== "string") return renderResult(result, expanded, theme, context);
-  const recipient = isRecord3(result.details) && isRecord3(result.details.recipient) ? result.details.recipient : void 0;
+  const recipient = isRecord4(result.details) && isRecord4(result.details.recipient) ? result.details.recipient : void 0;
   const label = formatSubagentLabel({
     name: recipient?.name ?? context?.args?.name,
     agent: recipient?.agent,
@@ -5210,8 +7612,8 @@ function parseBroadcastSelection(input, available) {
     errors
   };
 }
-function encodeNestedBroadcast(message, path31) {
-  return `${BROADCAST_STEER_PREFIX}${JSON.stringify({ path: path31, message })}`;
+function encodeNestedBroadcast(message, path33) {
+  return `${BROADCAST_STEER_PREFIX}${JSON.stringify({ path: path33, message })}`;
 }
 function decodeNestedBroadcast(text) {
   if (!text.startsWith(BROADCAST_STEER_PREFIX)) return null;
@@ -5334,1086 +7736,14 @@ function makeDetailsFactory(projectAgentsDir, delegationMode) {
   };
 }
 
-// extension/async-jobs.ts
-import { randomUUID as randomUUID6 } from "node:crypto";
-
-// broker/files.ts
-import * as fs17 from "node:fs";
-import * as path19 from "node:path";
-import { createHash as createHash2, createHmac, timingSafeEqual } from "node:crypto";
-import { setTimeout as delay } from "node:timers/promises";
-
-// storage/tree-concurrency.ts
-import * as fs16 from "node:fs";
-import * as path18 from "node:path";
-import { randomUUID as randomUUID4 } from "node:crypto";
-
-// storage/tree-concurrency-ledger.ts
-import * as fs15 from "node:fs";
-import * as path17 from "node:path";
-import { randomUUID as randomUUID3 } from "node:crypto";
-
-// storage/tree-concurrency-process.ts
-import * as fs14 from "node:fs";
-function procInfo(pid) {
-  try {
-    const stat = fs14.readFileSync(`/proc/${pid}/stat`, "utf8");
-    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-    return { startTime: fields[19], dead: fields[0] === "Z" || fields[0] === "X" };
-  } catch {
-    return void 0;
-  }
-}
-function processIdentity(pid) {
-  if (!Number.isSafeInteger(pid) || pid < 1) throw new Error("Invalid worker PID");
-  return { pid, startTime: procInfo(pid)?.startTime };
-}
-function processIsAlive(identity2) {
-  if (!Number.isSafeInteger(identity2.pid) || identity2.pid < 1) return false;
-  const current = procInfo(identity2.pid);
-  if (current) {
-    if (current.dead) return false;
-    return !identity2.startTime || identity2.startTime === current.startTime;
-  }
-  try {
-    process.kill(identity2.pid, 0);
-    return true;
-  } catch (error) {
-    return error.code !== "ESRCH";
-  }
-}
-function sameProcess(a, b) {
-  return a.pid === b.pid && a.startTime === b.startTime;
-}
-
-// storage/tree-concurrency-state.ts
-function validLimit(limit) {
-  return Number.isSafeInteger(limit) && limit >= 1;
-}
-function record2(value) {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
-function identity(value) {
-  return record2(value) && Number.isSafeInteger(value.pid) && Number(value.pid) > 0 && (value.startTime === void 0 || typeof value.startTime === "string");
-}
-function decodeState2(value) {
-  if (!record2(value) || value.version !== 1 || !validLimit(Number(value.limit)) || typeof value.limit !== "number" || !identity(value.root) || !Array.isArray(value.entries) || value.nextWakeOrder !== void 0 && (typeof value.nextWakeOrder !== "number" || !validLimit(value.nextWakeOrder))) {
-    throw new Error("Invalid tree concurrency state");
-  }
-  const tokens = /* @__PURE__ */ new Set();
-  for (const entry of value.entries) {
-    if (!record2(entry) || typeof entry.token !== "string" || !entry.token || tokens.has(entry.token) || typeof entry.name !== "string" || !identity(entry.owner) || entry.owner.pid !== entry.ownerPid || !["queued", "running", "parking", "suspended", "waking", "stopping", "canceled", "rejected", "released"].includes(
-      String(entry.status)
-    ) || entry.parentToken !== void 0 && (typeof entry.parentToken !== "string" || !tokens.has(entry.parentToken)) || entry.worker !== void 0 && (!identity(entry.worker) || entry.worker.pid !== entry.pid) || entry.pid !== void 0 && entry.worker === void 0 || entry.waitingForChildren !== void 0 && typeof entry.waitingForChildren !== "boolean" || entry.wakeOrder !== void 0 && (typeof entry.wakeOrder !== "number" || !validLimit(entry.wakeOrder)) || entry.status === "waking" && entry.wakeOrder === void 0 || entry.reason !== void 0 && typeof entry.reason !== "string") {
-      throw new Error("Invalid tree concurrency entry");
-    }
-    tokens.add(entry.token);
-  }
-  return value;
-}
-function admitted(entry) {
-  return entry.status === "running" || entry.status === "parking" || entry.status === "stopping";
-}
-function lineageOpen(entry) {
-  return ["queued", "running", "parking", "suspended", "waking"].includes(entry.status);
-}
-function publicEntry(entry) {
-  const { owner: _owner, worker: _worker, ...result } = entry;
-  return { ...result, ownerStartTime: entry.owner.startTime, pidStartTime: entry.worker?.startTime };
-}
-function ancestors(state, entry) {
-  const result = [];
-  let token = entry.parentToken;
-  while (token) {
-    const parent = state.entries.find((candidate) => candidate.token === token);
-    if (!parent) break;
-    result.push(parent);
-    token = parent.parentToken;
-  }
-  return result;
-}
-function cancelEntry(entry, reason) {
-  if (lineageOpen(entry) && !admitted(entry)) entry.status = "canceled";
-  else if (admitted(entry)) entry.status = "stopping";
-  entry.reason = reason;
-}
-function suspendEntry(entry) {
-  entry.status = "suspended";
-  delete entry.worker;
-  delete entry.pid;
-  entry.reason = "Parent suspended while waiting for children";
-}
-function maintain(state) {
-  for (const entry of state.entries) {
-    if ((entry.status === "queued" || entry.status === "waking") && !processIsAlive(entry.owner)) {
-      cancelEntry(entry, "Worker owner exited before admission");
-    } else if (admitted(entry)) {
-      if (entry.worker && !processIsAlive(entry.worker)) {
-        if (entry.status === "parking") suspendEntry(entry);
-        else {
-          entry.status = "released";
-          entry.waitingForChildren = false;
-          entry.reason ??= "Worker process exited";
-        }
-      } else if (!entry.worker && !processIsAlive(entry.owner)) {
-        entry.status = "stopping";
-        entry.reason = "Owner exited before binding worker PID; reservation retained for safety";
-      }
-    }
-    if ((entry.status === "queued" || entry.status === "waking") && ancestors(state, entry).some((parent) => !lineageOpen(parent))) {
-      cancelEntry(entry, "Parent subtree has stopped or exited");
-    }
-  }
-}
-
-// storage/tree-concurrency-ledger.ts
-function readLedger(directory) {
-  try {
-    let revision = -1;
-    for (const name of fs15.readdirSync(directory)) {
-      const match = /^state-(\d+)\.json$/.exec(name);
-      if (match) revision = Math.max(revision, Number(match[1]));
-    }
-    if (!Number.isSafeInteger(revision) || revision < 0) throw new Error("No committed state");
-    return {
-      revision,
-      state: decodeState2(JSON.parse(fs15.readFileSync(path17.join(directory, `state-${revision}.json`), "utf8")))
-    };
-  } catch (error) {
-    throw new Error(`Cannot read global tree concurrency at ${directory}; launches blocked: ${String(error)}`);
-  }
-}
-function commitLedger(directory, revision, state) {
-  const temporaryDirectory = path17.join(directory, "tmp");
-  fs15.mkdirSync(temporaryDirectory, { recursive: true, mode: 448 });
-  const candidate = path17.join(temporaryDirectory, `${process.pid}-${randomUUID3()}.json`);
-  const fd = fs15.openSync(candidate, "wx", 384);
-  try {
-    try {
-      fs15.writeFileSync(fd, JSON.stringify(state));
-      fs15.fsyncSync(fd);
-    } finally {
-      fs15.closeSync(fd);
-    }
-    try {
-      fs15.linkSync(candidate, path17.join(directory, `state-${revision}.json`));
-      return true;
-    } catch (error) {
-      if (error.code === "EEXIST") return false;
-      throw error;
-    }
-  } finally {
-    fs15.rmSync(candidate, { force: true });
-  }
-}
-
-// storage/tree-concurrency-lifecycle.ts
-function requestParkEntry(state, entry) {
-  if (entry.status === "parking") return true;
-  if (entry.status !== "running" || !entry.waitingForChildren || !entry.worker || !processIsAlive(entry.worker) || state.entries.filter(admitted).length < state.limit)
-    return false;
-  const descendants = state.entries.filter(
-    (candidate) => lineageOpen(candidate) && ancestors(state, candidate).some((parent) => parent.token === entry.token)
-  );
-  if (!descendants.some((candidate) => candidate.status === "queued" || candidate.status === "waking") || !descendants.every((candidate) => sameProcess(candidate.owner, state.root)))
-    return false;
-  entry.status = "parking";
-  entry.reason = "Parent parking to admit root-broker-owned children";
-  return true;
-}
-function requestBlockedParks(state) {
-  for (const entry of state.entries) requestParkEntry(state, entry);
-}
-function requestWakeEntry(state, entry) {
-  if (entry.status === "waking") return true;
-  if (entry.status !== "suspended") return false;
-  const sequence = state.nextWakeOrder ?? 1;
-  if (!Number.isSafeInteger(sequence + 1)) throw new Error("Global wake queue sequence exhausted");
-  entry.status = "waking";
-  entry.wakeOrder = sequence;
-  state.nextWakeOrder = sequence + 1;
-  entry.reason = "Parent resume queued behind ordinary work";
-  return true;
-}
-function nextAdmission(state) {
-  return state.entries.find((entry) => entry.status === "queued") ?? state.entries.filter((entry) => entry.status === "waking").reduce((first, entry) => {
-    if (!first) return entry;
-    const depth = ancestors(state, entry).length, firstDepth = ancestors(state, first).length;
-    return depth > firstDepth || depth === firstDepth && entry.wakeOrder < first.wakeOrder ? entry : first;
-  }, void 0);
-}
-
-// storage/tree-concurrency.ts
-var TREE_CONCURRENCY_DIR_ENV = "PI_SUBAGENT_CONCURRENCY_DIR";
-var WORKER_TOKEN_ENV = "PI_SUBAGENT_WORKER_TOKEN";
-function matchesProcess(pid, startTime) {
-  return processIsAlive({ pid, startTime });
-}
-var TreeConcurrencyStore = class {
-  directory;
-  constructor(directory) {
-    this.directory = path18.resolve(directory);
-    readLedger(this.directory);
-  }
-  transaction(change) {
-    const deadline = Date.now() + 1e4;
-    do {
-      const { revision, state } = readLedger(this.directory);
-      const before = JSON.stringify(state);
-      maintain(state);
-      requestBlockedParks(state);
-      const result = change(state);
-      maintain(state);
-      requestBlockedParks(state);
-      if (before === JSON.stringify(state) || commitLedger(this.directory, revision + 1, state)) return result;
-    } while (Date.now() < deadline);
-    throw new Error("Global tree concurrency contention timed out; launches blocked");
-  }
-  enqueue(name, parentToken, ownerPid = process.pid) {
-    if (typeof name !== "string" || !name) throw new Error("Worker name must not be empty");
-    if (parentToken !== void 0 && typeof parentToken !== "string") throw new Error("Invalid parent worker token");
-    const token = randomUUID4();
-    const owner = processIdentity(ownerPid);
-    return this.transaction((state) => {
-      const parent = parentToken ? state.entries.find((entry) => entry.token === parentToken) : void 0;
-      if (parentToken && !parent) throw new Error(`Unknown parent worker token: ${parentToken}`);
-      const blocked = parent && [parent, ...ancestors(state, parent)].some((entry) => !lineageOpen(entry));
-      state.entries.push({
-        token,
-        name,
-        parentToken,
-        ownerPid,
-        owner,
-        status: blocked ? "canceled" : "queued",
-        ...blocked ? { reason: "Parent subtree has stopped or exited" } : {}
-      });
-      return token;
-    });
-  }
-  claim(token) {
-    return this.transaction((state) => {
-      const entry = state.entries.find((candidate) => candidate.token === token);
-      if (!entry) throw new Error(`Unknown worker token: ${token}`);
-      if (entry.status === "running") return "running";
-      if (entry.status === "rejected") return "rejected";
-      if (entry.status === "parking" || entry.status === "suspended") return "queued";
-      if (entry.status !== "queued" && entry.status !== "waking") return "canceled";
-      if (state.entries.filter(admitted).length < state.limit && nextAdmission(state) === entry) {
-        entry.status = "running";
-        entry.waitingForChildren = false;
-        delete entry.wakeOrder;
-        delete entry.reason;
-        return "running";
-      }
-      return "queued";
-    });
-  }
-  /** Always record the PID, including a stop racing between claim and spawn. */
-  bindPid(token, pid) {
-    const worker = processIdentity(pid);
-    this.transaction((state) => {
-      const entry = state.entries.find((candidate) => candidate.token === token);
-      if (!entry) throw new Error(`Unknown worker token: ${token}`);
-      if (entry.worker && processIsAlive(entry.worker) && !sameProcess(entry.worker, worker)) {
-        throw new Error("Cannot replace a live worker PID before its process exits");
-      }
-      if (!admitted(entry)) throw new Error("Cannot bind worker PID without a running reservation");
-      entry.worker = worker;
-      entry.pid = pid;
-      if (entry.status === "stopping") {
-        entry.status = "stopping";
-        entry.reason ??= "Worker was stopped before PID binding; terminate this process";
-      }
-    });
-  }
-  /** Caller acknowledges spawn was aborted, or the bound process has exited. */
-  release(token, expectedPid) {
-    this.transaction((state) => {
-      const entry = state.entries.find((candidate) => candidate.token === token);
-      if (!entry || entry.status === "suspended" || entry.status === "waking") return;
-      if (expectedPid !== void 0 && entry.pid !== expectedPid) return;
-      if (entry.worker && processIsAlive(entry.worker)) return;
-      if (!entry.worker && admitted(entry) && !sameProcess(entry.owner, processIdentity(process.pid))) {
-        throw new Error("Only the reservation owner may acknowledge an aborted spawn");
-      }
-      if (entry.status !== "canceled" && entry.status !== "rejected") entry.status = "released";
-      entry.waitingForChildren = false;
-    });
-  }
-  setLimit(limit) {
-    if (!validLimit(limit)) throw new Error("Global concurrency limit must be a positive safe integer");
-    this.transaction((state) => {
-      if (!sameProcess(state.root, processIdentity(process.pid))) {
-        throw new Error("Only the root process may change the global concurrency limit");
-      }
-      state.limit = limit;
-    });
-  }
-  getLimit() {
-    return this.transaction((state) => state.limit);
-  }
-  get limit() {
-    return this.getLimit();
-  }
-  get(token) {
-    return this.transaction((state) => {
-      const entry = state.entries.find((candidate) => candidate.token === token);
-      return entry && publicEntry(entry);
-    });
-  }
-  snapshot() {
-    return this.transaction((state) => state.entries.map(publicEntry));
-  }
-  isProcessAlive(entry) {
-    return entry.pid !== void 0 && matchesProcess(entry.pid, entry.pidStartTime);
-  }
-  markWaiting(token, waitingForChildren) {
-    if (typeof waitingForChildren !== "boolean") throw new Error("Invalid worker waiting state");
-    this.transaction((state) => {
-      const entry = state.entries.find((candidate) => candidate.token === token);
-      if (!entry) throw new Error(`Unknown worker token: ${token}`);
-      if (admitted(entry)) entry.waitingForChildren = waitingForChildren;
-      if (!waitingForChildren && entry.status === "parking") {
-        entry.status = "running";
-        delete entry.reason;
-      }
-    });
-  }
-  /** The broker persists a launch descriptor before transferring its ownership. */
-  adopt(token, ownerPid = process.pid) {
-    const owner = processIdentity(ownerPid);
-    this.transaction((state) => {
-      if (!sameProcess(state.root, processIdentity(process.pid)))
-        throw new Error("Only the root process may adopt worker jobs");
-      const entry = state.entries.find((candidate) => candidate.token === token);
-      if (!entry) throw new Error(`Unknown worker token: ${token}`);
-      if (!processIsAlive(owner)) throw new Error("Cannot adopt worker job into a dead owner");
-      entry.owner = owner;
-      entry.ownerPid = ownerPid;
-    });
-  }
-  getRootPid() {
-    return this.transaction((state) => state.root.pid);
-  }
-  requestPark(token) {
-    return this.transaction((state) => {
-      const entry = state.entries.find((candidate) => candidate.token === token);
-      if (!entry) throw new Error(`Unknown worker token: ${token}`);
-      return requestParkEntry(state, entry);
-    });
-  }
-  requestWake(token) {
-    return this.transaction((state) => {
-      const entry = state.entries.find((candidate) => candidate.token === token);
-      if (!entry) throw new Error(`Unknown worker token: ${token}`);
-      return requestWakeEntry(state, entry);
-    });
-  }
-  /** Commit tombstones before the caller sends signals. No slots are released. */
-  stopSubtree(nameOrToken) {
-    return this.transaction((state) => {
-      const roots2 = new Set(
-        state.entries.filter((entry) => entry.token === nameOrToken || entry.name === nameOrToken).map((entry) => entry.token)
-      );
-      const affected = state.entries.filter(
-        (entry) => roots2.has(entry.token) || ancestors(state, entry).some((parent) => roots2.has(parent.token))
-      );
-      for (const entry of affected) cancelEntry(entry, "Worker subtree stopped");
-      return affected.map(publicEntry);
-    });
-  }
-};
-function createTreeConcurrencyStore(options = {}) {
-  const inherited = !options.directory && process.env[TREE_CONCURRENCY_DIR_ENV];
-  if (inherited) return openTreeConcurrencyStore(inherited);
-  if (options.directory && fs16.existsSync(options.directory)) return openTreeConcurrencyStore(options.directory);
-  const limit = options.limit ?? 1;
-  if (!validLimit(limit)) throw new Error("Global concurrency limit must be a positive safe integer");
-  let directory = options.directory;
-  if (!directory) {
-    const temporaryRoot = path18.resolve("tmp");
-    fs16.mkdirSync(temporaryRoot, { recursive: true });
-    directory = fs16.mkdtempSync(path18.join(temporaryRoot, "tree-concurrency-"));
-  } else {
-    fs16.mkdirSync(directory, { recursive: true, mode: 448 });
-  }
-  commitLedger(directory, 0, { version: 1, limit, root: processIdentity(process.pid), entries: [] });
-  return openTreeConcurrencyStore(directory);
-}
-function openTreeConcurrencyStore(directory) {
-  return new TreeConcurrencyStore(directory);
-}
-
-// broker/files.ts
-function brokerPath(endpoint, kind, id) {
-  if (!/^[a-f0-9]{64}$/.test(id)) throw new Error("Invalid broker job identity.");
-  return path19.join(endpoint.directory, kind, `${id}.json`);
-}
-function writeExclusive(file, value) {
-  fs17.mkdirSync(path19.dirname(file), { recursive: true, mode: 448 });
-  const fd = fs17.openSync(file, "wx", 384);
-  try {
-    fs17.writeFileSync(fd, JSON.stringify(value));
-    fs17.fsyncSync(fd);
-  } finally {
-    fs17.closeSync(fd);
-  }
-}
-function readManifest(endpoint) {
-  const secret = fs17.readFileSync(path19.join(endpoint.directory, "secret"), "utf8");
-  const a = Buffer.from(secret), b = Buffer.from(endpoint.secret);
-  if (a.length !== b.length || !timingSafeEqual(a, b)) throw new Error("Invalid broker credentials.");
-  const manifest = JSON.parse(
-    fs17.readFileSync(path19.join(endpoint.directory, "manifest.json"), "utf8")
-  );
-  if (manifest.version !== 1 || !matchesProcess(manifest.rootPid, manifest.rootStartTime))
-    throw new Error("The root worker broker is unavailable. Saved work was not relaunched.");
-  return manifest;
-}
-function signature(endpoint, spec) {
-  return createHmac("sha256", endpoint.secret).update(JSON.stringify(spec)).digest("hex");
-}
-function readBrokerJob(endpoint, id) {
-  const envelope = JSON.parse(fs17.readFileSync(brokerPath(endpoint, "jobs", id), "utf8"));
-  const spec = envelope.spec;
-  if (spec?.version !== 1 || spec.id !== id || typeof envelope.mac !== "string" || signature(endpoint, spec) !== envelope.mac)
-    throw new Error("Invalid authenticated broker job.");
-  return spec;
-}
-function listBrokerJobs(endpoint, pendingOnly = false) {
-  readManifest(endpoint);
-  const ready = path19.join(endpoint.directory, "ready");
-  if (!fs17.existsSync(ready)) return [];
-  return fs17.readdirSync(ready).filter(
-    (file) => /^[a-f0-9]{64}\.json$/.test(file) && (!pendingOnly || !fs17.existsSync(brokerPath(endpoint, "finished", file.slice(0, -5))))
-  ).map((file) => readBrokerJob(endpoint, file.slice(0, -5)));
-}
-function submitBrokerJob(endpoint, input, preparedToken) {
-  const manifest = readManifest(endpoint);
-  const id = createHash2("sha256").update(JSON.stringify([input.ownerToken, input.toolCallId, input.taskIndex])).digest("hex");
-  const ready = brokerPath(endpoint, "ready", id);
-  if (fs17.existsSync(ready)) {
-    const previous = readBrokerJob(endpoint, id);
-    if (previous.name !== input.name || previous.task.task !== input.task.task)
-      throw new Error("Broker submission identity conflicts with existing work.");
-    return { id, token: previous.token, name: previous.name, status: "queued" };
-  }
-  const store = openTreeConcurrencyStore(manifest.concurrencyDirectory);
-  const parent = store.get(input.ownerToken);
-  if (!parent || parent.pid !== process.pid || !store.isProcessAlive(parent))
-    throw new Error("Only the running owner worker may submit nested work.");
-  const token = preparedToken ?? store.enqueue(input.name, input.ownerToken);
-  const spec = JSON.parse(JSON.stringify({ ...input, submittedAt: Date.now(), version: 1, id, token }));
-  const reservation = store.get(token);
-  if (!reservation || reservation.parentToken !== input.ownerToken || reservation.name !== input.name)
-    throw new Error("Broker reservation does not belong to the submitting worker.");
-  try {
-    writeExclusive(brokerPath(endpoint, "jobs", id), { spec, mac: signature(endpoint, spec) });
-    writeExclusive(ready, { id });
-  } catch (error) {
-    store.stopSubtree(token);
-    store.release(token);
-    throw error;
-  }
-  return { id, token, name: input.name, status: "queued" };
-}
-function readBrokerResult(endpoint, id) {
-  const file = brokerPath(endpoint, "results", id);
-  if (!fs17.existsSync(brokerPath(endpoint, "finished", id))) return void 0;
-  const stored = JSON.parse(fs17.readFileSync(file, "utf8"));
-  if (stored.version !== 1 || stored.id !== id) throw new Error("Invalid broker result.");
-  return stored.result;
-}
-function persistBrokerResult(endpoint, id, result) {
-  if (fs17.existsSync(brokerPath(endpoint, "finished", id))) return;
-  const compact = compactSingleResultForDurableDetails(result);
-  if (!compact.errorMessage && result.stderr && isResultError(result)) compact.errorMessage = result.stderr;
-  writeExclusive(brokerPath(endpoint, "results", id), { version: 1, id, result: compact });
-  writeExclusive(brokerPath(endpoint, "finished", id), { id });
-}
-async function watchBrokerJob(endpoint, id, signal, onLead) {
-  const seen = /* @__PURE__ */ new Set();
-  for (; ; ) {
-    signal?.throwIfAborted();
-    const leads = path19.join(endpoint.directory, "leads", id);
-    if (onLead && fs17.existsSync(leads)) {
-      const spec = readBrokerJob(endpoint, id);
-      const store = openTreeConcurrencyStore(readManifest(endpoint).concurrencyDirectory);
-      const parent = store.get(spec.ownerToken);
-      for (const file of fs17.readdirSync(leads)) {
-        if (seen.has(file)) continue;
-        seen.add(file);
-        const event = JSON.parse(fs17.readFileSync(path19.join(leads, file), "utf8"));
-        if (parent?.status === "running" && parent.pid === process.pid && event.ownerPid === process.pid)
-          onLead(String(event.message));
-      }
-    }
-    const result = readBrokerResult(endpoint, id);
-    if (result) return result;
-    readManifest(endpoint);
-    await delay(25, void 0, { signal });
-  }
-}
-function ackBrokerJob(endpoint, id) {
-  const file = brokerPath(endpoint, "acks", id);
-  if (!fs17.existsSync(file)) writeExclusive(file, { id, at: Date.now() });
-}
-
-// broker/contracts.ts
-var BROKER_DIR_ENV = "PI_SUBAGENT_BROKER_DIR";
-var BROKER_SECRET_ENV = "PI_SUBAGENT_BROKER_SECRET";
-
-// broker/commands.ts
-import * as fs18 from "node:fs";
-import * as path20 from "node:path";
-import { createHash as createHash3, createHmac as createHmac2, randomUUID as randomUUID5 } from "node:crypto";
-import { setTimeout as delay2 } from "node:timers/promises";
-async function steerBrokerJob(endpoint, ownerToken, targetToken, message) {
-  const manifest = readManifest(endpoint);
-  const target = openTreeConcurrencyStore(manifest.concurrencyDirectory).get(targetToken);
-  const id = createHash3("sha256").update(randomUUID5()).digest("hex");
-  const request = { id, ordered: true, ownerToken, targetToken, message };
-  const mac = createHmac2("sha256", endpoint.secret).update(JSON.stringify(request)).digest("hex");
-  commitCommand(endpoint, id, { request, mac });
-  if (target?.status === "queued") return true;
-  const reply = path20.join(endpoint.directory, "command-results", `${id}.json`);
-  for (; ; ) {
-    if (fs18.existsSync(reply)) {
-      try {
-        return JSON.parse(fs18.readFileSync(reply, "utf8")).accepted === true;
-      } catch {
-      }
-    }
-    readManifest(endpoint);
-    await delay2(25);
-  }
-}
-async function sendBrokerLead(endpoint, senderToken, message) {
-  readManifest(endpoint);
-  const id = createHash3("sha256").update(randomUUID5()).digest("hex");
-  const request = { id, ordered: true, kind: "lead", senderToken, message };
-  const mac = createHmac2("sha256", endpoint.secret).update(JSON.stringify(request)).digest("hex");
-  commitCommand(endpoint, id, { request, mac });
-  const reply = path20.join(endpoint.directory, "command-results", `${id}.json`);
-  const deadline = Date.now() + 3e4;
-  while (Date.now() < deadline) {
-    if (fs18.existsSync(reply)) {
-      try {
-        return JSON.parse(fs18.readFileSync(reply, "utf8")).accepted === true;
-      } catch {
-      }
-    }
-    readManifest(endpoint);
-    await delay2(25);
-  }
-  return false;
-}
-function syncDirectory(directory) {
-  if (process.platform === "win32") return;
-  const fd = fs18.openSync(directory, "r");
-  try {
-    fs18.fsyncSync(fd);
-  } finally {
-    fs18.closeSync(fd);
-  }
-}
-function commitCommand(endpoint, id, envelope) {
-  writeExclusive(path20.join(endpoint.directory, "commands", `${id}.json`), envelope);
-  writeExclusive(path20.join(endpoint.directory, "command-ready", `${id}.json`), { id });
-  syncDirectory(path20.join(endpoint.directory, "commands"));
-  syncDirectory(path20.join(endpoint.directory, "command-ready"));
-  const fd = fs18.openSync(path20.join(endpoint.directory, "command-order"), "a", 384);
-  try {
-    const record3 = `
-${id}
-`;
-    if (fs18.writeSync(fd, record3) !== Buffer.byteLength(record3)) throw new Error("Incomplete broker order write.");
-    fs18.fsyncSync(fd);
-  } finally {
-    fs18.closeSync(fd);
-  }
-  syncDirectory(endpoint.directory);
-}
-var pending = /* @__PURE__ */ new WeakMap();
-function processBrokerCommands(endpoint, store, handles) {
-  let active = pending.get(handles);
-  if (!active) pending.set(handles, active = /* @__PURE__ */ new Map());
-  const directory = path20.join(endpoint.directory, "command-ready");
-  if (!fs18.existsSync(directory)) return;
-  const ready = fs18.readdirSync(directory).filter(
-    (file) => /^[a-f0-9]{64}\.json$/.test(file) && !fs18.existsSync(path20.join(endpoint.directory, "command-results", file))
-  );
-  const orderFile = path20.join(endpoint.directory, "command-order");
-  const log = fs18.existsSync(orderFile) ? fs18.readFileSync(orderFile, "utf8") : "";
-  const logged = log.slice(0, log.lastIndexOf("\n") + 1).split("\n").filter((id) => /^[a-f0-9]{64}$/.test(id)).map((id) => `${id}.json`);
-  const legacy = ready.filter((file) => {
-    const { request } = JSON.parse(fs18.readFileSync(path20.join(endpoint.directory, "commands", file), "utf8"));
-    return request.ordered !== true;
-  }).sort(
-    (a, b) => fs18.statSync(path20.join(directory, a)).mtimeMs - fs18.statSync(path20.join(directory, b)).mtimeMs || a.localeCompare(b)
-  );
-  const blocked = /* @__PURE__ */ new Set();
-  for (const file of /* @__PURE__ */ new Set([...legacy, ...logged])) {
-    if (!fs18.existsSync(path20.join(directory, file))) continue;
-    const reply = path20.join(endpoint.directory, "command-results", file);
-    if (fs18.existsSync(reply)) continue;
-    const { request, mac } = JSON.parse(fs18.readFileSync(path20.join(endpoint.directory, "commands", file), "utf8"));
-    const expected = createHmac2("sha256", endpoint.secret).update(JSON.stringify(request)).digest("hex");
-    if (mac !== expected) throw new Error("Invalid broker command credentials.");
-    const lead = request.kind === "lead";
-    const sender = lead ? store.get(request.senderToken) : void 0;
-    const target = store.get(lead ? sender?.parentToken ?? "" : request.targetToken);
-    if (!target || (lead ? sender?.status !== "running" || target.status !== "running" : target.parentToken !== request.ownerToken) || ["stopping", "canceled", "released", "rejected", "parking", "suspended", "waking"].includes(target.status)) {
-      writeExclusive(reply, { accepted: false });
-      if (target && active.get(target.token) === file) active.delete(target.token);
-      continue;
-    }
-    if (blocked.has(target.token) || active.has(target.token)) continue;
-    blocked.add(target.token);
-    const handle = handles.get(target.token);
-    if (!handle) {
-      if (lead) writeExclusive(reply, { accepted: false });
-      continue;
-    }
-    if (lead) store.markWaiting(target.token, false);
-    active.set(target.token, file);
-    const finish = (accepted) => {
-      if (!fs18.existsSync(reply)) writeExclusive(reply, { accepted });
-    };
-    void Promise.resolve().then(() => {
-      if (fs18.existsSync(reply)) return false;
-      const current = store.get(target.token);
-      if (!current || ["stopping", "canceled", "released", "rejected", "parking", "suspended", "waking"].includes(current.status) || lead && (current.status !== "running" || store.get(request.senderToken)?.status !== "running"))
-        return false;
-      return handle.steer(lead ? `Message from subagent ${sender.name}:
-${request.message}` : request.message);
-    }).then(
-      (accepted) => finish(accepted !== false),
-      () => finish(false)
-    ).finally(() => {
-      if (active.get(target.token) === file) active.delete(target.token);
-    });
-  }
-}
-
-// runner/tree-admission.ts
-import { setTimeout as delay3 } from "node:timers/promises";
-var TreeAdmissionError = class extends Error {
-};
-var TreeWorkerAdmission = class _TreeWorkerAdmission {
-  constructor(store, name, parentToken, options = {}) {
-    this.store = store;
-    this.name = name;
-    this.parentToken = parentToken;
-    this.currentToken = options.existingToken ?? store.enqueue(name, parentToken);
-    this.brokerEndpoint = options.brokerEndpoint;
-  }
-  store;
-  name;
-  parentToken;
-  currentToken;
-  released = false;
-  bound = false;
-  boundPid;
-  brokerEndpoint;
-  static adopt(store, token, brokerEndpoint) {
-    const entry = store.get(token);
-    if (!entry) throw new TreeAdmissionError(`Unknown broker worker token: ${token}`);
-    return new _TreeWorkerAdmission(store, entry.name, entry.parentToken, { existingToken: token, brokerEndpoint });
-  }
-  get status() {
-    return this.store.get(this.currentToken)?.status;
-  }
-  get parkingRequested() {
-    return this.status === "parking";
-  }
-  requestPark() {
-    return !!this.brokerEndpoint && this.store.requestPark(this.currentToken);
-  }
-  /** Keep the logical token and its descendants across an unloaded process attempt. */
-  exited(pid) {
-    try {
-      this.store.release(this.currentToken, pid);
-      if (this.boundPid !== pid) return;
-      this.bound = false;
-      this.boundPid = void 0;
-      this.released = !["suspended", "waking"].includes(this.status ?? "");
-    } catch (error) {
-      console.error("[pi-subagent] Could not confirm worker exit; reservation retained:", error);
-    }
-  }
-  get directory() {
-    return this.store.directory;
-  }
-  get token() {
-    return this.currentToken;
-  }
-  claim() {
-    return this.store.claim(this.currentToken);
-  }
-  get reason() {
-    return this.store.get(this.currentToken)?.reason;
-  }
-  get canceled() {
-    const status = this.store.get(this.currentToken)?.status;
-    return status === "canceled" || status === "stopping";
-  }
-  async ensure(signal) {
-    signal?.throwIfAborted();
-    if (this.bound && !this.released)
-      throw new Error("Previous worker process has not exited; refusing to spawn a retry.");
-    if (this.released) {
-      this.currentToken = this.store.enqueue(this.name, this.parentToken);
-      this.released = false;
-      this.bound = false;
-    }
-    for (; ; ) {
-      signal?.throwIfAborted();
-      if (this.status === "suspended") this.store.requestWake(this.currentToken);
-      const status = this.claim();
-      if (status === "running") return;
-      if (status !== "queued") throw new TreeAdmissionError(this.reason ?? `Global worker admission ${status}.`);
-      await delay3(25, void 0, { signal });
-    }
-  }
-  bindPid(pid) {
-    this.bound = true;
-    this.boundPid = pid;
-    this.store.bindPid(this.currentToken, pid);
-    return this.store.get(this.currentToken)?.status === "running";
-  }
-  markWaiting(waiting) {
-    this.store.markWaiting(this.currentToken, waiting);
-  }
-  stop() {
-    try {
-      this.store.stopSubtree(this.currentToken);
-    } catch (error) {
-      console.error("[pi-subagent] Global stop barrier unavailable; admission remains blocked:", error);
-    }
-  }
-  /** The store refuses to free a token while its bound PID is still alive. */
-  release() {
-    try {
-      this.store.release(this.currentToken);
-      this.released = !["suspended", "waking"].includes(this.status ?? "");
-    } catch (error) {
-      console.error("[pi-subagent] Global worker release failed; reservation retained:", error);
-    }
-  }
-};
-
-// storage/process-registry.ts
-var RUNTIME_PROTOCOL = 1;
-function processRegistry(name, create) {
-  const key = /* @__PURE__ */ Symbol.for(`pi-subagent.runtime.v${RUNTIME_PROTOCOL}.${name}`);
-  const existing = Reflect.get(globalThis, key);
-  if (typeof existing === "object" && existing !== null) return existing;
-  const created = create();
-  Reflect.set(globalThis, key, created);
-  return created;
-}
-
-// extension/broker-jobs.ts
-var BROKER_CONSUMED_ENTRY = "pi-subagent-broker-consumed";
-var watches = processRegistry("broker-watches", () => /* @__PURE__ */ new WeakMap());
-function inheritedBrokerEndpoint() {
-  const directory = process.env[BROKER_DIR_ENV], secret = process.env[BROKER_SECRET_ENV];
-  if (!directory && !secret) return void 0;
-  if (!directory || !secret) throw new Error("Incomplete root broker metadata. No nested workers were launched.");
-  return { directory, secret };
-}
-function detachBrokerJobs(state) {
-  for (const controller of watches.get(state) ?? []) controller.abort(new Error("Broker watch detached for parking."));
-  watches.delete(state);
-  state.backgroundJobs.clear();
-}
-async function watchOwnedBrokerJob(state, endpoint, spec, signal) {
-  const controller = new AbortController();
-  let controllers = watches.get(state);
-  if (!controllers) watches.set(state, controllers = /* @__PURE__ */ new Set());
-  controllers.add(controller);
-  try {
-    return await watchBrokerJob(
-      endpoint,
-      spec.id,
-      signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
-      (message) => notifyLead(state, `Message from subagent ${spec.name}:
-${message}`)
-    );
-  } finally {
-    controllers.delete(controller);
-  }
-}
-function brokerProxyHandle(endpoint, spec) {
-  return { steer: (message) => steerBrokerJob(endpoint, spec.ownerToken, spec.token, message) };
-}
-function consumedIds(ctx) {
-  const consumed = /* @__PURE__ */ new Set();
-  for (const entry of branchEntries(ctx)) {
-    const message = sessionEntryMessage(entry);
-    if (message?.role === "custom") {
-      const details = message.details;
-      if (details && typeof details === "object" && "brokerJobId" in details && typeof details.brokerJobId === "string")
-        consumed.add(details.brokerJobId);
-    }
-  }
-  return consumed;
-}
-async function restoreBrokerJobs(state, ctx) {
-  if (state.currentDepth === 0) return false;
-  const endpoint = inheritedBrokerEndpoint(), ownerToken = process.env[WORKER_TOKEN_ENV];
-  if (!endpoint || !ownerToken) return false;
-  const jobs = listBrokerJobs(endpoint).filter((spec) => spec.ownerToken === ownerToken);
-  const consumed = consumedIds(ctx);
-  let restored = false;
-  for (const spec of jobs) {
-    if (consumed.has(spec.id)) {
-      ackBrokerJob(endpoint, spec.id);
-      continue;
-    }
-    restored = true;
-    const key = `broker:${spec.id}`;
-    if (state.backgroundJobs.has(key)) continue;
-    const generation = state.lifecycleGeneration;
-    const id = state.nextActiveSubagentId++;
-    state.activeSubagents.set(id, {
-      name: spec.name,
-      agent: spec.task.agent,
-      task: spec.task.task,
-      handle: brokerProxyHandle(endpoint, spec)
-    });
-    if (spec.resumeSession) state.activeResumeNames.add(spec.name);
-    startBackground(
-      state,
-      key,
-      [spec.name],
-      async (signal) => {
-        const result = await watchOwnedBrokerJob(state, endpoint, spec, signal);
-        publishCompletion(state, result, generation, { jobId: spec.toolCallId, taskIndex: spec.taskIndex }, spec.id);
-        return {
-          content: [{ type: "text", text: result.finalOutput ?? "" }],
-          details: buildSubagentDetails("single", DEFAULT_DELEGATION_MODE, null, [result])
-        };
-      },
-      async () => {
-        if (generation !== state.lifecycleGeneration) return;
-        state.activeSubagents.delete(id);
-        state.activeResumeNames.delete(spec.name);
-      }
-    );
-  }
-  return restored;
-}
-
-// extension/async-jobs.ts
-var deliveryCounts = /* @__PURE__ */ new WeakMap();
-function pendingCount(state) {
-  const map = state.pendingCompletionDeliveries ??= /* @__PURE__ */ new Map();
-  const cached = deliveryCounts.get(map);
-  if (cached?.generation === state.lifecycleGeneration && cached.size === map.size) return cached.count;
-  let count = 0;
-  for (const generation of map.values()) if (generation === state.lifecycleGeneration) count++;
-  deliveryCounts.set(map, { generation: state.lifecycleGeneration, size: map.size, count });
-  return count;
-}
-function recordCount(state, count) {
-  deliveryCounts.set(state.pendingCompletionDeliveries, {
-    generation: state.lifecycleGeneration,
-    size: state.pendingCompletionDeliveries.size,
-    count
-  });
-}
-function emitBackgroundCount(state) {
-  state.onBackgroundChanged?.();
-  if (state.currentDepth > 0) {
-    const running = state.backgroundJobs.size + pendingCount(state);
-    if (state.latestSessionCtx?.mode === "rpc") {
-      state.latestSessionCtx.ui.setStatus("pi-subagent-background", String(running));
-      return;
-    }
-    process.stdout.write(`${JSON.stringify({ type: "subagent_background", running })}
-`);
-  }
-}
-function retainCompletionDelivery(state, generation) {
-  const token = randomUUID6();
-  const count = pendingCount(state);
-  state.pendingCompletionDeliveries.set(token, generation);
-  recordCount(state, count + Number(generation === state.lifecycleGeneration));
-  emitBackgroundCount(state);
-  return token;
-}
-function releaseCompletionDelivery(state, token, generation) {
-  if (generation !== state.lifecycleGeneration || state.pendingCompletionDeliveries?.get(token) !== generation) return;
-  const count = pendingCount(state);
-  state.pendingCompletionDeliveries.delete(token);
-  state.pendingCompletionInterrupts?.delete(token);
-  recordCount(state, count - 1);
-  emitBackgroundCount(state);
-}
-function registerAsyncDeliveryEvents(state) {
-  state.pi.on("agent_before_settle", async (event, ctx) => {
-    if (ctx.mode !== "print" && ctx.mode !== "json") return;
-    if (event.outcome === "aborted" || event.context.pendingMessages.length > 0) return;
-    const generation = state.lifecycleGeneration;
-    const signal = ctx.signal;
-    while (state.sessionActive && generation === state.lifecycleGeneration && !signal?.aborted && (state.backgroundJobs.size > 0 || pendingCount(state) > 0)) {
-      let wake;
-      try {
-        const queued = await new Promise((resolve11) => {
-          state.onBackgroundChanged = (messageQueued = false) => resolve11(messageQueued);
-          wake = () => resolve11(false);
-          signal?.addEventListener("abort", wake, { once: true });
-        });
-        if (queued) return;
-      } finally {
-        state.onBackgroundChanged = void 0;
-        if (wake) signal?.removeEventListener("abort", wake);
-      }
-    }
-  });
-  state.pi.on("context", (event) => {
-    const messages = event.messages.filter(
-      (message) => !(message.role === "custom" && message.customType === SUBAGENT_COMPLETION_TYPE && message.details && typeof message.details === "object" && "silentStopped" in message.details && message.details.silentStopped === true)
-    );
-    if (messages.length !== event.messages.length) return { messages };
-  });
-  state.pi.on("message_start", (event) => {
-    const message = event.message;
-    if (!state.sessionActive || message.role !== "custom" || message.customType !== SUBAGENT_COMPLETION_TYPE) return;
-    const details = message.details;
-    if (!details || typeof details !== "object" || !("asyncDeliveryId" in details)) return;
-    if ("brokerJobId" in details && typeof details.brokerJobId === "string") {
-      state.pi.appendEntry(BROKER_CONSUMED_ENTRY, { id: details.brokerJobId });
-      const endpoint = inheritedBrokerEndpoint();
-      if (endpoint) ackBrokerJob(endpoint, details.brokerJobId);
-    }
-    if (typeof details.asyncDeliveryId !== "string") return;
-    releaseCompletionDelivery(state, details.asyncDeliveryId, state.lifecycleGeneration);
-  });
-}
-function notifyLead(state, content, generation = state.lifecycleGeneration, interruptEpoch = state.interruptEpoch ?? 0) {
-  if (deferDuringReload(state, generation, () => notifyLead(state, content, generation, interruptEpoch))) return;
-  if (!state.sessionActive || state.lifecycleGeneration !== generation || (state.interruptEpoch ?? 0) !== interruptEpoch)
-    return;
-  state.pi.sendMessage(
-    { customType: SUBAGENT_MESSAGE_TYPE, content, display: true, details: void 0 },
-    {
-      deliverAs: "steer",
-      triggerTurn: true
-    }
-  );
-  state.onBackgroundChanged?.(true);
-}
-function startBackground(state, key, names, run, cleanup) {
-  const generation = state.lifecycleGeneration;
-  const interruptEpoch = state.interruptEpoch ?? 0;
-  const controller = new AbortController();
-  const job = { names, controller, promise: Promise.resolve() };
-  state.backgroundJobs.set(key, job);
-  emitBackgroundCount(state);
-  let execution;
-  try {
-    execution = run(controller.signal);
-  } catch (error) {
-    execution = Promise.reject(error);
-  }
-  job.promise = execution.then(() => void 0).catch((error) => {
-    notifyLead(
-      state,
-      `Subagent job ${names.join(", ") || key} failed: ${error instanceof Error ? error.message : String(error)}`,
-      generation,
-      interruptEpoch
-    );
-  }).finally(async () => {
-    try {
-      await cleanup?.();
-    } catch (error) {
-      console.error("[pi-subagent] Background cleanup failed:", error);
-    }
-    if (state.backgroundJobs.get(key) !== job) return;
-    state.backgroundJobs.delete(key);
-    if (generation !== state.lifecycleGeneration) return;
-    state.activeSubagentUsageSummaries.delete(key);
-    emitBackgroundCount(state);
-    updateCombinedUsageStatus(state);
-  });
-}
-async function stopBackgroundJobs(state) {
-  const generation = state.lifecycleGeneration;
-  const jobs = Array.from(state.backgroundJobs.entries());
-  for (const [, job] of jobs) job.controller.abort();
-  await Promise.allSettled(jobs.map(([, job]) => job.promise));
-  for (const [key, job] of jobs) {
-    if (state.backgroundJobs.get(key) === job) state.backgroundJobs.delete(key);
-  }
-  if (generation === state.lifecycleGeneration) emitBackgroundCount(state);
-}
-
-// extension/completion.ts
-function explicitlyStopped(state, result) {
-  const submittedAt = result.submittedAt ?? result.startedAt;
-  if (!isResultError(result) || !result.name || !state.currentNamesFile || submittedAt === void 0) return false;
-  try {
-    return (readWorkerStops(state.currentNamesFile).get(result.name) ?? -1) >= submittedAt;
-  } catch (error) {
-    console.error("[pi-subagent] Cannot check explicit stop marker:", error);
-    return false;
-  }
-}
-function publishCompletion(state, result, generation, executionKey, brokerJobId, interruptEpoch = state.interruptEpoch ?? 0) {
-  const replay = () => publishCompletion(state, result, generation, executionKey, brokerJobId, interruptEpoch);
-  if (deferDuringReload(state, generation, replay)) return;
-  if (!state.sessionActive || generation !== state.lifecycleGeneration) return;
-  const failed2 = isResultError(result);
-  const output = failed2 ? result.errorMessage || result.stderr || getFinalOutput(result.messages, result.finalOutput) : getFinalOutput(result.messages, result.finalOutput);
-  const stored = failed2 && !result.errorMessage && result.stderr ? { ...result, errorMessage: result.stderr } : result;
-  const content = `Subagent ${result.name ?? result.agent} ${failed2 ? "failed" : "finished"}:
-${output || "(no output)"}`;
-  const details = Object.assign(
-    buildSubagentDetails("single", DEFAULT_DELEGATION_MODE, null, [stored]),
-    executionKey ? { asyncJobId: executionKey.jobId, asyncTaskIndex: executionKey.taskIndex } : {},
-    brokerJobId ? { brokerJobId } : {}
-  );
-  const deliveryId = retainCompletionDelivery(state, generation);
-  let delivered = false;
-  const deliver = (interrupted = false) => {
-    if (state.pendingCompletionDeliveries.get(deliveryId) !== generation || delivered && !interrupted) return;
-    let messageQueued = false;
-    try {
-      const silent = interrupted || interruptEpoch !== (state.interruptEpoch ?? 0) || explicitlyStopped(state, result);
-      state.pi.sendMessage(
-        {
-          customType: SUBAGENT_COMPLETION_TYPE,
-          content: silent ? `Subagent ${result.name} stopped as requested.` : content,
-          display: !silent,
-          details: Object.assign(details, { asyncDeliveryId: deliveryId }, silent ? { silentStopped: true } : {})
-        },
-        silent ? { triggerTurn: false } : { deliverAs: "steer", triggerTurn: true }
-      );
-      delivered = true;
-      messageQueued = !silent;
-      if (silent) releaseCompletionDelivery(state, deliveryId, generation);
-    } catch (error) {
-      releaseCompletionDelivery(state, deliveryId, generation);
-      console.error("[pi-subagent] Completion delivery failed:", error);
-    } finally {
-      state.onBackgroundChanged?.(messageQueued);
-    }
-  };
-  (state.pendingCompletionInterrupts ??= /* @__PURE__ */ new Map()).set(deliveryId, () => deliver(true));
-  scheduleSessionTask(state, () => deliver(), 0, false, true);
-}
-
 // runner/launch.ts
 import { spawn } from "node:child_process";
-import * as fs20 from "node:fs";
-import * as path21 from "node:path";
+import * as fs21 from "node:fs";
+import * as path22 from "node:path";
 
 // runner/process-tree.ts
 import { spawnSync } from "node:child_process";
-import * as fs19 from "node:fs";
+import * as fs20 from "node:fs";
 function descendantPids(rootPid) {
   const children = /* @__PURE__ */ new Map();
   const add = (pid, parent) => {
@@ -6424,10 +7754,10 @@ function descendantPids(rootPid) {
   };
   try {
     if (process.platform === "linux") {
-      for (const directory of fs19.readdirSync("/proc")) {
+      for (const directory of fs20.readdirSync("/proc")) {
         if (!/^\d+$/.test(directory)) continue;
         try {
-          const stat = fs19.readFileSync(`/proc/${directory}/stat`, "utf8");
+          const stat = fs20.readFileSync(`/proc/${directory}/stat`, "utf8");
           const fields = stat.slice(stat.lastIndexOf(")") + 2).split(/\s+/);
           add(Number(directory), Number(fields[1]));
         } catch {
@@ -6484,9 +7814,9 @@ function freezeDescendantPids(rootPid) {
 function getCurrentRuntimeLaunch(argv = process.argv, execPath = process.execPath) {
   const rawEntrypoint = argv[1];
   if (!execPath || !rawEntrypoint || rawEntrypoint.startsWith("-")) return null;
-  const entrypoint = path21.resolve(rawEntrypoint);
+  const entrypoint = path22.resolve(rawEntrypoint);
   try {
-    if (!fs20.statSync(entrypoint).isFile()) return null;
+    if (!fs21.statSync(entrypoint).isFile()) return null;
   } catch {
     return null;
   }
@@ -6518,7 +7848,7 @@ function buildChildProcessEnv(extra = {}) {
   const pathEntries = [];
   const add = (value) => {
     if (!value) return;
-    for (const entry of value.split(path21.delimiter)) {
+    for (const entry of value.split(path22.delimiter)) {
       const clean = entry.trim();
       if (!clean) continue;
       const key = process.platform === "win32" ? clean.toLowerCase() : clean;
@@ -6530,23 +7860,23 @@ function buildChildProcessEnv(extra = {}) {
   for (const [key, value] of Object.entries(inherited)) {
     if (key.toLowerCase() === "path") add(value);
   }
-  add(path21.dirname(process.execPath));
-  add(process.argv[1] ? path21.dirname(path21.resolve(process.argv[1])) : void 0);
+  add(path22.dirname(process.execPath));
+  add(process.argv[1] ? path22.dirname(path22.resolve(process.argv[1])) : void 0);
   add(inherited.PNPM_HOME);
   add(inherited.npm_config_prefix);
-  if (inherited.npm_config_prefix) add(path21.join(inherited.npm_config_prefix, "bin"));
+  if (inherited.npm_config_prefix) add(path22.join(inherited.npm_config_prefix, "bin"));
   if (process.platform === "win32") {
-    add(inherited.APPDATA ? path21.join(inherited.APPDATA, "npm") : void 0);
-    add(inherited.LOCALAPPDATA ? path21.join(inherited.LOCALAPPDATA, "pnpm") : void 0);
-    add(inherited.USERPROFILE ? path21.join(inherited.USERPROFILE, "AppData", "Local", "pnpm") : void 0);
+    add(inherited.APPDATA ? path22.join(inherited.APPDATA, "npm") : void 0);
+    add(inherited.LOCALAPPDATA ? path22.join(inherited.LOCALAPPDATA, "pnpm") : void 0);
+    add(inherited.USERPROFILE ? path22.join(inherited.USERPROFILE, "AppData", "Local", "pnpm") : void 0);
     const systemRoot = inherited.SystemRoot ?? inherited.SYSTEMROOT;
-    add(systemRoot ? path21.join(systemRoot, "System32") : void 0);
+    add(systemRoot ? path22.join(systemRoot, "System32") : void 0);
   }
   const env = {};
   for (const [key, value] of Object.entries(inherited)) {
     if (key.toLowerCase() !== "path") env[key] = value;
   }
-  env[process.platform === "win32" ? "Path" : "PATH"] = pathEntries.join(path21.delimiter);
+  env[process.platform === "win32" ? "Path" : "PATH"] = pathEntries.join(path22.delimiter);
   return env;
 }
 function killPidTreeImmediately(pid) {
@@ -6574,7 +7904,7 @@ function stopProcessTree(proc, force) {
     try {
       const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT ?? "C:\\Windows";
       const killer = spawn(
-        path21.join(systemRoot, "System32", "taskkill.exe"),
+        path22.join(systemRoot, "System32", "taskkill.exe"),
         // taskkill has no reliable graceful console-process mode when
         // launched from elevated PowerShell; without /F it often leaves
         // the Node child alive until our five-second escalation timer.
@@ -6613,14 +7943,14 @@ var STRING_METADATA = [
   "toolName"
 ];
 function isTranscriptMessage(value) {
-  return isRecord3(value) && typeof value.role === "string" && STRING_METADATA.every((key) => value[key] === void 0 || typeof value[key] === "string") && (value.isError === void 0 || typeof value.isError === "boolean") && (value.timestamp === void 0 || typeof value.timestamp === "number" && Number.isFinite(value.timestamp));
+  return isRecord4(value) && typeof value.role === "string" && STRING_METADATA.every((key) => value[key] === void 0 || typeof value[key] === "string") && (value.isError === void 0 || typeof value.isError === "boolean") && (value.timestamp === void 0 || typeof value.timestamp === "number" && Number.isFinite(value.timestamp));
 }
 
 // runner/message-index.ts
 import { createHash as createHash4 } from "node:crypto";
 var indexes = /* @__PURE__ */ new WeakMap();
 function messageDedupKey(value) {
-  const message = isRecord3(value) ? value : {};
+  const message = isRecord4(value) ? value : {};
   if (typeof message.id === "string") return `id:${message.id}`;
   return JSON.stringify({
     role: message.role,
@@ -6676,7 +8006,7 @@ var SEMANTIC_EVENT_TYPES = /* @__PURE__ */ new Set([
 function parseRpcEvent(line) {
   try {
     const value = JSON.parse(line);
-    return isRecord3(value) ? value : void 0;
+    return isRecord4(value) ? value : void 0;
   } catch {
     return void 0;
   }
@@ -6709,12 +8039,12 @@ function processRpcEvent(event, result) {
     if (msg.role === "assistant") {
       result.usage.turns++;
       const usage2 = msg.usage;
-      if (isRecord3(usage2)) {
+      if (isRecord4(usage2)) {
         result.usage.input += numberOrZero(usage2.input);
         result.usage.output += numberOrZero(usage2.output);
         result.usage.cacheRead += numberOrZero(usage2.cacheRead);
         result.usage.cacheWrite += numberOrZero(usage2.cacheWrite);
-        result.usage.cost += numberOrZero(isRecord3(usage2.cost) ? usage2.cost.total : void 0);
+        result.usage.cost += numberOrZero(isRecord4(usage2.cost) ? usage2.cost.total : void 0);
         result.usage.contextTokens = numberOrZero(usage2.totalTokens);
       }
       if (typeof msg.model === "string" && msg.model && msg.model !== "synthetic-tool-call") result.model = msg.model;
@@ -6748,7 +8078,7 @@ function processRpcEvent(event, result) {
   if (event.type === "turn_end") {
     result.completedTurns++;
     result.turnInProgress = false;
-    const usage2 = isRecord3(event.message) && isRecord3(event.message.usage) ? event.message.usage : {};
+    const usage2 = isRecord4(event.message) && isRecord4(event.message.usage) ? event.message.usage : {};
     pushLiveLog(result, {
       kind: "turn_end",
       turn: result.completedTurns,
@@ -6758,7 +8088,7 @@ function processRpcEvent(event, result) {
     return true;
   }
   if (event.type === "tool_execution_start" && typeof event.toolCallId === "string" && typeof event.toolName === "string") {
-    const args = isRecord3(event.args) ? event.args : {};
+    const args = isRecord4(event.args) ? event.args : {};
     result.liveToolExecutions ??= {};
     result.liveToolExecutions[event.toolCallId] = { toolName: event.toolName, args };
     pushLiveLog(result, { kind: "tool_start", toolName: event.toolName, args });
@@ -6773,15 +8103,15 @@ function processRpcEvent(event, result) {
 }
 
 // storage/session-settings.ts
-import * as fs21 from "node:fs";
-import * as path22 from "node:path";
+import * as fs22 from "node:fs";
+import * as path23 from "node:path";
 function readOriginalSessionSettings(sessionDir) {
   const settings = {};
   try {
-    const files = fs21.readdirSync(sessionDir).filter((name) => name.endsWith(".jsonl")).map((name) => ({ file: path22.join(sessionDir, name), at: fs21.statSync(path22.join(sessionDir, name)).mtimeMs })).sort((a, b) => b.at - a.at);
+    const files = fs22.readdirSync(sessionDir).filter((name) => name.endsWith(".jsonl")).map((name) => ({ file: path23.join(sessionDir, name), at: fs22.statSync(path23.join(sessionDir, name)).mtimeMs })).sort((a, b) => b.at - a.at);
     if (!files[0]) return settings;
     let started = false;
-    for (const line of fs21.readFileSync(files[0].file, "utf8").split("\n")) {
+    for (const line of fs22.readFileSync(files[0].file, "utf8").split("\n")) {
       let entry;
       try {
         entry = JSON.parse(line);
@@ -6829,27 +8159,27 @@ function originalModelSettings(record3) {
 }
 
 // runner/files.ts
-import * as fs22 from "node:fs";
-import * as os5 from "node:os";
-import * as path23 from "node:path";
+import * as fs23 from "node:fs";
+import * as os6 from "node:os";
+import * as path24 from "node:path";
 function writePromptToTempFile(agentName, prompt) {
-  const tmpDir = fs22.mkdtempSync(path23.join(os5.tmpdir(), "pi-subagent-"));
+  const tmpDir = fs23.mkdtempSync(path24.join(os6.tmpdir(), "pi-subagent-"));
   const safeName = agentName.replace(/[^\w.-]+/g, "_");
-  const filePath = path23.join(tmpDir, `prompt-${safeName}.md`);
-  fs22.writeFileSync(filePath, prompt, { encoding: "utf-8", mode: 384 });
+  const filePath = path24.join(tmpDir, `prompt-${safeName}.md`);
+  fs23.writeFileSync(filePath, prompt, { encoding: "utf-8", mode: 384 });
   return { dir: tmpDir, filePath };
 }
 function cleanupTempDir(dir) {
   if (!dir) return;
   try {
-    fs22.rmSync(dir, { recursive: true, force: true });
+    fs23.rmSync(dir, { recursive: true, force: true });
   } catch {
   }
 }
 function sessionDirExists(dir) {
   if (!dir) return false;
   try {
-    return fs22.existsSync(dir) && fs22.statSync(dir).isDirectory();
+    return fs23.existsSync(dir) && fs23.statSync(dir).isDirectory();
   } catch {
     return false;
   }
@@ -6903,7 +8233,7 @@ function isLeadMessage(message) {
   return typeof message === "string" && message.length <= MAX_LEAD_MESSAGE_CHARS && message.trim().length > 0;
 }
 function isLeadMessageEvent(event) {
-  return isRecord3(event) && event.type === LEAD_MESSAGE_EVENT_TYPE && isLeadMessage(event.message);
+  return isRecord4(event) && event.type === LEAD_MESSAGE_EVENT_TYPE && isLeadMessage(event.message);
 }
 function encodeLeadMessage(message) {
   if (!isLeadMessage(message)) {
@@ -6991,12 +8321,12 @@ function attemptEnvironment(opts, result) {
 }
 
 // runner/attempt-parking.ts
-import * as fs24 from "node:fs";
+import * as fs25 from "node:fs";
 
 // broker/root.ts
-import * as fs23 from "node:fs";
-import * as path24 from "node:path";
-import { randomBytes, randomUUID as randomUUID7 } from "node:crypto";
+import * as fs24 from "node:fs";
+import * as path25 from "node:path";
+import { randomBytes, randomUUID as randomUUID8 } from "node:crypto";
 var roots = processRegistry("root-brokers", () => /* @__PURE__ */ new Map());
 function registerBrokerHandle(endpoint, token, handle) {
   const root = roots.get(endpoint.directory);
@@ -7092,7 +8422,7 @@ async function execute(root, spec, controller) {
       onLeadMessage: (message) => {
         const parent = root.store.get(spec.ownerToken);
         if (parent?.status === "running" && parent.pid && root.store.isProcessAlive(parent)) {
-          writeExclusive(path24.join(root.endpoint.directory, "leads", spec.id, `${randomUUID7()}.json`), {
+          writeExclusive(path25.join(root.endpoint.directory, "leads", spec.id, `${randomUUID8()}.json`), {
             ownerPid: parent.pid,
             message
           });
@@ -7112,7 +8442,7 @@ async function execute(root, spec, controller) {
       root.store.requestWake(spec.ownerToken);
   }
 }
-function poll(root) {
+function poll2(root) {
   if (root.closed) return;
   try {
     processBrokerCommands(root.endpoint, root.store, root.handles);
@@ -7133,20 +8463,20 @@ function poll(root) {
     console.error("[pi-subagent] Root broker polling blocked:", error);
   }
   if (!root.closed) {
-    root.poll = setTimeout(() => poll(root), 25);
+    root.poll = setTimeout(() => poll2(root), 25);
     root.poll.unref();
   }
 }
 function createRootBroker(store) {
-  const directory = path24.join(store.directory, "broker");
+  const directory = path25.join(store.directory, "broker");
   const previous = roots.get(directory);
   if (previous && !previous.closed) return previous.endpoint;
-  fs23.mkdirSync(directory, { recursive: true, mode: 448 });
+  fs24.mkdirSync(directory, { recursive: true, mode: 448 });
   const secret = randomBytes(32).toString("hex");
   const endpoint = { directory, secret };
-  fs23.writeFileSync(path24.join(directory, "secret"), secret, { flag: "wx", mode: 384 });
+  fs24.writeFileSync(path25.join(directory, "secret"), secret, { flag: "wx", mode: 384 });
   const identity2 = processIdentity(process.pid);
-  writeExclusive(path24.join(directory, "manifest.json"), {
+  writeExclusive(path25.join(directory, "manifest.json"), {
     version: 1,
     rootPid: process.pid,
     rootStartTime: identity2.startTime,
@@ -7164,7 +8494,7 @@ function createRootBroker(store) {
     closed: false
   };
   roots.set(directory, root);
-  root.poll = setTimeout(() => poll(root), 0);
+  root.poll = setTimeout(() => poll2(root), 0);
   root.poll.unref();
   return endpoint;
 }
@@ -7219,7 +8549,7 @@ var AttemptParking = class {
   }
   savedSessionExists() {
     try {
-      return !!this.opts.sessionDir && fs24.readdirSync(this.opts.sessionDir).some((file) => file.endsWith(".jsonl"));
+      return !!this.opts.sessionDir && fs25.readdirSync(this.opts.sessionDir).some((file) => file.endsWith(".jsonl"));
     } catch {
       return false;
     }
@@ -7270,11 +8600,11 @@ function createSteeringHandle(options) {
     steer(message) {
       if (state.agentSettled || state.resolved || state.stopping) return Promise.resolve(false);
       const id = `${promptRequestId}-steer-${++request}`;
-      return new Promise((resolve11) => {
+      return new Promise((resolve13) => {
         const complete = (accepted) => {
           if (!pending2.delete(id)) return;
           clearTimeout(timer);
-          resolve11(accepted);
+          resolve13(accepted);
           if (state.resolved || state.stopping) return;
           if (accepted) {
             state.pendingAgentSettled = false;
@@ -7400,7 +8730,7 @@ ${output}`)).catch(reportError);
       return;
     }
     const previousActionAt = result.lastActionAt;
-    if ((event.type === "message_end" || event.type === "tool_result_end") && isRecord3(event.message) && typeof event.message.toolCallId === "string")
+    if ((event.type === "message_end" || event.type === "tool_result_end") && isRecord4(event.message) && typeof event.message.toolCallId === "string")
       nestedSignatures.delete(event.message.toolCallId);
     const accepted = processRpcEvent(event, result);
     if (accepted) {
@@ -7453,7 +8783,7 @@ async function runAttempt(opts, result, piArgs, prompt, attempt, emitUpdate) {
     emitUpdate();
   }
   let parked = false;
-  const exitCode = await new Promise((resolve11) => {
+  const exitCode = await new Promise((resolve13) => {
     const piSpawn = getPiSpawnCommand(piCommandOverride, opts.settings);
     const proc = spawn2(piSpawn.command, [...piSpawn.argsPrefix, ...piArgs], {
       cwd: opts.cwd,
@@ -7500,7 +8830,7 @@ async function runAttempt(opts, result, piArgs, prompt, attempt, emitUpdate) {
       proc.stdin?.destroy();
       proc.stdout?.destroy();
       proc.stderr?.destroy();
-      resolve11(code);
+      resolve13(code);
     };
     const stopChild = (force) => stopProcessTree(proc, force);
     const forceStopAndSettle = (settleCode = state.forcedExitCode ?? 1, immediately = false) => {
@@ -7675,16 +9005,16 @@ async function runAttempt(opts, result, piArgs, prompt, attempt, emitUpdate) {
 }
 
 // runner/single.ts
-import * as path26 from "node:path";
+import * as path27 from "node:path";
 
 // runner/session-target.ts
-import * as fs25 from "node:fs";
-import * as path25 from "node:path";
+import * as fs26 from "node:fs";
+import * as path26 from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 function resolveSessionTarget(callerCwd, sessionDir, resumeSession, namedResume = false) {
   const target = {
-    cwd: path25.resolve(callerCwd),
-    sessionDir: sessionDir ? path25.resolve(callerCwd, sessionDir) : void 0,
+    cwd: path26.resolve(callerCwd),
+    sessionDir: sessionDir ? path26.resolve(callerCwd, sessionDir) : void 0,
     sessionFile: null
   };
   if (!resumeSession && !namedResume) return target;
@@ -7695,7 +9025,7 @@ function resolveSessionTarget(callerCwd, sessionDir, resumeSession, namedResume 
     return target;
   }
   let header;
-  for (const line of fs25.readFileSync(target.sessionFile, "utf8").split("\n")) {
+  for (const line of fs26.readFileSync(target.sessionFile, "utf8").split("\n")) {
     try {
       header = JSON.parse(line);
     } catch {
@@ -7708,11 +9038,11 @@ function resolveSessionTarget(callerCwd, sessionDir, resumeSession, namedResume 
   if (header.cwd !== void 0 && typeof header.cwd !== "string")
     throw new Error(`Cannot resume subagent: invalid saved working directory in ${target.sessionFile}.`);
   if (typeof header.cwd === "string" && header.cwd) {
-    if (!path25.isAbsolute(header.cwd))
+    if (!path26.isAbsolute(header.cwd))
       throw new Error(`Cannot resume subagent: saved working directory must be absolute in ${target.sessionFile}.`);
     target.cwd = SessionManager.inMemory(header.cwd).getCwd();
   }
-  if (!fs25.statSync(target.cwd).isDirectory())
+  if (!fs26.statSync(target.cwd).isDirectory())
     throw new Error(`Cannot resume subagent: saved working directory is not a directory: ${target.cwd}.`);
   return target;
 }
@@ -7815,7 +9145,7 @@ async function runAgentSubprocess(opts) {
       return result;
     }
     const target = resolveSessionTarget(opts.cwd, sessionDir, shouldContinueSession, !!opts.resumeSettings);
-    const projectTrusted = target.cwd === path26.resolve(opts.cwd) && opts.projectTrusted === true;
+    const projectTrusted = target.cwd === path27.resolve(opts.cwd) && opts.projectTrusted === true;
     let childOpts = { ...opts, cwd: target.cwd, sessionDir: target.sessionDir, projectTrusted };
     result.sessionDir = target.sessionDir;
     const extensionArgs = await resolveChildExtensionArgs(target.cwd, projectTrusted, true, opts.settings);
@@ -7917,7 +9247,7 @@ ${budgetPrompt(result.budget)}` : taskPrompt;
 [pi-subagent] Startup timeout; retrying (attempt ${startupRetry + 1}/${startupRetries + 1}).`
       );
       emitUpdate();
-      await new Promise((resolve11) => setTimeout(resolve11, STARTUP_RETRY_BASE_BACKOFF_MS * startupRetry));
+      await new Promise((resolve13) => setTimeout(resolve13, STARTUP_RETRY_BASE_BACKOFF_MS * startupRetry));
     }
     result.exitCode = exitCode;
     result.toolCalls = extractToolCalls(result.messages);
@@ -8074,10 +9404,10 @@ var WorkerScheduler = class {
     if (this.closed) throw new Error("Worker scheduler is shut down.");
     if (this.entries.has(name)) throw new Error(`Subagent "${name}" already has scheduled work.`);
     const controller = new AbortController();
-    let resolve11;
+    let resolve13;
     let reject;
     const promise = new Promise((yes, no) => {
-      resolve11 = yes;
+      resolve13 = yes;
       reject = no;
     });
     void promise.catch(() => void 0);
@@ -8088,7 +9418,7 @@ var WorkerScheduler = class {
       status: "queued",
       controller,
       promise,
-      resolve: resolve11,
+      resolve: resolve13,
       reject,
       detach: () => {
         source?.removeEventListener("abort", abort);
@@ -8155,8 +9485,8 @@ var WorkerScheduler = class {
   message(name, message) {
     const entry = this.entries.get(name);
     if (!entry || entry.status === "stopping" || entry.status === "parked") return void 0;
-    const promise = new Promise((resolve11, reject) => {
-      entry.messages.push({ message, resolve: resolve11, reject });
+    const promise = new Promise((resolve13, reject) => {
+      entry.messages.push({ message, resolve: resolve13, reject });
     });
     void promise.catch(() => void 0);
     this.flushMessages(entry);
@@ -8427,10 +9757,11 @@ async function executeParallelSubprocess(tasks, agents, defaultCwd, parentDepth,
       let result;
       const onLeadMessage = extras?.onLeadMessage;
       try {
+        const taskCwd = t.cwd ?? defaultCwd;
         result = await runAgentSubprocess({
           treeAdmission,
-          cwd: defaultCwd,
-          projectTrusted: extras?.projectTrusted,
+          cwd: taskCwd,
+          projectTrusted: taskCwd === defaultCwd ? extras?.projectTrusted : false,
           settings: extras?.settings,
           agents,
           agentName: t.agent,
@@ -8525,8 +9856,8 @@ async function executeParallelSubprocess(tasks, agents, defaultCwd, parentDepth,
 }
 
 // extension/scheduler.ts
-import * as path27 from "node:path";
-import { randomUUID as randomUUID8 } from "node:crypto";
+import * as path28 from "node:path";
+import { randomUUID as randomUUID9 } from "node:crypto";
 var schedulers = processRegistry("schedulers", () => /* @__PURE__ */ new WeakMap());
 function schedulerFor(state) {
   const limit = parseNonNegativeInt(configuredEnv(SUBAGENT_MAX_CONCURRENCY_ENV, state.settings)) ?? DEFAULT_MAX_CONCURRENCY;
@@ -8543,11 +9874,11 @@ function schedulerFor(state) {
   let scheduler = schedulers.get(state);
   if (!scheduler) {
     const store = inherited ? openTreeConcurrencyStore(inheritedDirectory) : createTreeConcurrencyStore({
-      directory: path27.join(
-        state.currentSubagentSessionRoot || path27.resolve("tmp", "pi-subagent-sessions"),
+      directory: path28.join(
+        state.currentSubagentSessionRoot || path28.resolve("tmp", "pi-subagent-sessions"),
         ".concurrency",
         encodeURIComponent(state.currentSessionId),
-        `${state.lifecycleGeneration}-${randomUUID8()}`
+        `${state.lifecycleGeneration}-${randomUUID9()}`
       ),
       limit: Math.max(1, limit)
     });
@@ -8874,7 +10205,7 @@ function outputPreview(value) {
   return value.slice(-PROGRESS_OUTPUT_CHARS).replace(/\r\n?/g, "\n").split("\n").filter((line) => line.trim()).slice(-6).map((line) => headPreview(line, 240)).join("\n");
 }
 function argumentPreview(toolName, value) {
-  const args = isRecord3(value) ? value : {};
+  const args = isRecord4(value) ? value : {};
   const strings2 = (keys) => Object.fromEntries(
     keys.flatMap((key) => {
       const text = headPreview(args[key], PROGRESS_ARGUMENT_CHARS);
@@ -8966,21 +10297,21 @@ function strings(value, keys) {
   );
 }
 function delegationArguments(value) {
-  const args = isRecord3(value) ? value : {};
+  const args = isRecord4(value) ? value : {};
   const result = {};
   if (Array.isArray(args.tasks)) {
     result.tasks = recordArray(args.tasks).map((task) => strings(task, ["agent", "name", "intelligence", "task"]));
   }
   const resume = (item) => strings(item, ["subagent", "name", "task", "prompt"]);
   if (Array.isArray(args.resumes)) result.resumes = recordArray(args.resumes).map(resume);
-  else if (isRecord3(args.resumes)) result.resumes = resume(args.resumes);
+  else if (isRecord4(args.resumes)) result.resumes = resume(args.resumes);
   return result;
 }
 var projectedMessages = /* @__PURE__ */ new WeakMap();
 function messagesForProgress(value) {
   const messages = [];
   for (const message of Array.isArray(value) ? value : []) {
-    if (!isRecord3(message)) continue;
+    if (!isRecord4(message)) continue;
     if (projectedMessages.has(message)) {
       const projected = projectedMessages.get(message);
       if (projected) messages.push(projected);
@@ -9080,8 +10411,8 @@ function refreshUsage(state, ctx) {
     usageRefreshes.set(state, refresh);
   }
   if (refresh.pending) return;
-  const delay4 = Math.max(0, 100 - (Date.now() - refresh.last));
-  if (delay4 === 0) {
+  const delay5 = Math.max(0, 100 - (Date.now() - refresh.last));
+  if (delay5 === 0) {
     refresh.last = Date.now();
     updateCombinedUsageStatus(state, ctx);
   } else {
@@ -9094,7 +10425,7 @@ function refreshUsage(state, ctx) {
         current.last = Date.now();
         updateCombinedUsageStatus(state, ctx);
       },
-      delay4
+      delay5
     );
   }
 }
@@ -9113,7 +10444,7 @@ function trackProgress(state, toolCallId, topLevelBaseId, ctx, onUpdate) {
 }
 
 // extension/prompts.ts
-var BASE_SUBAGENTS_TOOL_DESCRIPTION = "Submit agents asynchronously in separate processes. Returns their names immediately, without waiting for completion. All depths share one live-process cap; extra work queues. Idle parents may unload so children run first. Do not wait with bash sleep or polling. Finish your turn and go idle; messages and completions wake you automatically. Keep the session open. Use message_subagent for your direct children only; suspended parents reject manual messages. stop_subagent stops a direct child and its subtree.";
+var BASE_SUBAGENTS_TOOL_DESCRIPTION = "Submit agents asynchronously in separate processes. Returns their names immediately, without waiting for completion. All depths share one live-process cap; extra work queues. Idle parents may unload so children run first. Do not wait with bash sleep or polling. Finish your turn and go idle; messages and completions wake you automatically. Keep the session open. Use message_agent for your direct children; suspended parents reject manual messages. stop_subagent stops a direct child and its subtree.";
 var SUBAGENT_USAGE_GUIDANCE = [
   "When to launch new subagents:",
   "1. Launch new subagents for independent review, when parallel work will save substantial time, or when a large task would crowd out your context and force compaction. Every new agent costs money and must learn its task from scratch. The benefit must cover that setup and the work of combining results. Permission to delegate is not a reason to do it.",
@@ -9122,9 +10453,10 @@ var SUBAGENT_USAGE_GUIDANCE = [
   "4. Delegate before deep research. Agents do not inherit your conversation. If you already gathered findings, share them in the task or a handoff file under the project's tmp/ directory, using its absolute path. Include scope, constraints, relevant files, decisions, completed checks, and expected output. Ask agents to check evidence and fill gaps, not repeat your research.",
   "5. Stop unneeded work with stop_subagent using one direct-child name or an array. It kills the child's subtree, including queued work; other branches survive. No spent or reserved slots are refunded. Explicit messaging may resume saved workers."
 ].join("\n");
-function getSubagentsToolDescription(hasAgentTypes = true) {
-  const fields = hasAgentTypes ? "agent, task, max_subagents_allowed" : "task, max_subagents_allowed";
-  return `${BASE_SUBAGENTS_TOOL_DESCRIPTION} Pass { tasks: [{ ${fields} }] }.
+function getSubagentsToolDescription(hasAgentTypes = true, allowCwd = false) {
+  const fields = `${hasAgentTypes ? "agent, " : ""}task, max_subagents_allowed${allowCwd ? ", cwd?" : ""}`;
+  const cwd = allowCwd ? " Optional cwd runs a worker in another directory, such as a different repository." : "";
+  return `${BASE_SUBAGENTS_TOOL_DESCRIPTION} Pass { tasks: [{ ${fields} }] }.${cwd}
 
 ${SUBAGENT_USAGE_GUIDANCE}`;
 }
@@ -9133,9 +10465,12 @@ function sameToolPrompts(left, right) {
   const rightKeys = Object.keys(right);
   return leftKeys.length === rightKeys.length && leftKeys.every((key) => left[key] === right[key]);
 }
+function configuredMessagePrompt(state) {
+  return state.configuredToolPrompts.message_agent ?? state.configuredToolPrompts.message_subagent;
+}
 
 // extension/launch-budgets.ts
-import * as path28 from "node:path";
+import * as path29 from "node:path";
 function sameBudgetTask(a, b) {
   return a.agent === b.agent && a.task === b.task && a.max_subagents_allowed === b.max_subagents_allowed;
 }
@@ -9155,7 +10490,7 @@ function launchBudgets(state, toolCallId, taskCount, runnable, plan, sessionDirF
   for (const { index } of runnable) budgets[index] = plan.details?.results[index]?.budget;
   const missing = runnable.filter(({ index }) => !budgets[index]);
   if (!missing.length) return budgets;
-  const zeroAllowance = (index) => createBudget(path28.join(sessionDirFor(index), "legacy-budget"), 0);
+  const zeroAllowance = (index) => createBudget(path29.join(sessionDirFor(index), "legacy-budget"), 0);
   if (plan.tasks.every((task) => getTaskBranchSize(task) === void 0)) {
     for (const { index } of missing) budgets[index] = zeroAllowance(index);
     return budgets;
@@ -9183,18 +10518,42 @@ function launchBudgets(state, toolCallId, taskCount, runnable, plan, sessionDirF
   return budgets;
 }
 
+// extension/task-cwd.ts
+import * as fs27 from "node:fs";
+import * as os7 from "node:os";
+import * as path30 from "node:path";
+function resolveTaskCwd(baseCwd, requested, index) {
+  if (requested === void 0) return void 0;
+  const expanded = requested === "~" ? os7.homedir() : requested.startsWith("~/") ? path30.join(os7.homedir(), requested.slice(2)) : requested;
+  const resolved = path30.resolve(baseCwd, expanded);
+  let isDirectory2 = false;
+  try {
+    isDirectory2 = fs27.statSync(resolved).isDirectory();
+  } catch {
+  }
+  if (!isDirectory2)
+    throw new SubagentBudgetError(`tasks[${index}].cwd is not a directory: ${resolved}. No slots were reserved.`);
+  return resolved === path30.resolve(baseCwd) ? void 0 : resolved;
+}
+
 // extension/launch-tool.ts
 function registerSubagentsTool(state) {
   const hasAgentTypes = state.discoveredAgents.length > 0;
-  const parameters2 = createIntelligenceSchemas(state.intelligencePresets, state.settings, hasAgentTypes).subagents;
+  const allowCwd = state.currentDepth === 0;
+  const parameters3 = createIntelligenceSchemas(
+    state.intelligencePresets,
+    state.settings,
+    hasAgentTypes,
+    allowCwd
+  ).subagents;
   state.pi.registerTool({
     name: SUBAGENT_TOOL_NAME,
     label: "Subagents",
-    description: state.configuredToolPrompts[SUBAGENT_TOOL_NAME] ?? getSubagentsToolDescription(hasAgentTypes),
-    parameters: parameters2,
+    description: state.configuredToolPrompts[SUBAGENT_TOOL_NAME] ?? getSubagentsToolDescription(hasAgentTypes, allowCwd),
+    parameters: parameters3,
     prepareArguments(args) {
       return validatePreparedArguments(
-        parameters2,
+        parameters3,
         prepareRecoveryArguments(
           prepareIntelligenceArguments(args, "tasks"),
           state.pendingResumePlans,
@@ -9234,6 +10593,7 @@ Available agents: ${formatAgentNames(agents)}`
                 `tasks[${index}].max_subagents_allowed is required. Use a non-negative safe integer below Number.MAX_SAFE_INTEGER, excluding the assigned agent. Use 0 for a direct worker.`
               );
             }
+            task.cwd = resolveTaskCwd(ctx.cwd, task.cwd, index);
           }
           if (tasks.length > state.maxTasksPerCall)
             throw new SubagentBudgetError(
@@ -9362,7 +10722,8 @@ Set ${SUBAGENT_CONFIRM_PROJECT_AGENTS_ENV}=false or =session only if this reposi
                       tools: agentConfig?.tools,
                       sessionDir: sessionDirFor(index)
                     };
-                  })
+                  }),
+                  agentsDirectory(state.settings)
                 );
                 pendingAllocation.forEach(({ index }, allocIndex) => {
                   names[index] = allocated[allocIndex];
@@ -9445,8 +10806,8 @@ ${err.stack}` : "";
 }
 
 // extension/message-tool.ts
-import * as fs26 from "node:fs";
-import * as path29 from "node:path";
+import * as fs29 from "node:fs";
+import * as path31 from "node:path";
 import { Text as Text2 } from "@earendil-works/pi-tui";
 
 // ui/detail-budget.ts
@@ -9464,10 +10825,10 @@ function detailBudgetLine(budget) {
 }
 
 // extension/expand-command.ts
-import { statSync as statSync12 } from "node:fs";
+import { statSync as statSync13 } from "node:fs";
 
 // ui/detail-transcript.ts
-import * as os6 from "node:os";
+import * as os8 from "node:os";
 
 // ui/detail-async.ts
 function validResults(details) {
@@ -9563,7 +10924,7 @@ function parseTimestamp(value) {
   return void 0;
 }
 function shortenPath(value) {
-  const home = os6.homedir();
+  const home = os8.homedir();
   return value.startsWith(home) ? `~${value.slice(home.length)}` : value;
 }
 function describeToolArgs(toolName, rawArgs) {
@@ -9573,6 +10934,7 @@ function describeToolArgs(toolName, rawArgs) {
     return text.length > n ? `${text.slice(0, n)}\u2026` : text;
   };
   switch (toolName) {
+    case "message_agent":
     case "message_subagent":
       return `${clip(Array.isArray(args.name) ? args.name.filter((name) => typeof name === "string").join(", ") : args.name, 40)}: ${clip(args.message, 120)}`;
     case "message_lead_agent":
@@ -9951,7 +11313,7 @@ function renderActivityLines(detail, width, theme = PLAIN_THEME) {
   const out = makeLineWriter(width, theme);
   const activity = getActivityBlock(detail);
   const tools = getTurnTools(activity);
-  const isMessageTool = (event) => event.type === "tool" && (event.name === "message_subagent" || event.name === "message_lead_agent");
+  const isMessageTool = (event) => event.type === "tool" && ["message_agent", "message_subagent", "message_lead_agent"].includes(event.name);
   const messageCount = detail.blocks.length + activity.events.filter((event) => event.type === "message" || event.type === "tool" && isMessageTool(event)).length;
   const compactMessage = (label, text, at, isError = false) => {
     const stamp = at !== void 0 ? `${formatClockTime(at)} \u2022 ` : "";
@@ -10010,7 +11372,7 @@ function renderActivityLines(detail, width, theme = PLAIN_THEME) {
         if (event.type === "message") compactMessage(event.label, event.text, event.at, event.isError);
         else
           compactMessage(
-            event.name === "message_subagent" ? "TO AGENT" : "TO LEAD",
+            event.name === "message_lead_agent" ? "TO LEAD" : "TO AGENT",
             event.preview,
             void 0,
             event.isError
@@ -10646,15 +12008,15 @@ function getActivitySnapshot(state, now = Date.now()) {
     return previous.entries;
   const firstSeen = /* @__PURE__ */ new Map();
   const entries = /* @__PURE__ */ new Map();
-  const add = (path31, topLevelId, startedAt, idle = false) => {
-    const name = path31.at(-1) || "worker";
+  const add = (path33, topLevelId, startedAt, idle = false) => {
+    const name = path33.at(-1) || "worker";
     const key = name;
     const start = startedAt ?? (previous?.generation === state.lifecycleGeneration ? previous.firstSeen.get(key) : void 0) ?? now;
     firstSeen.set(key, start);
     entries.set(key, {
       name,
-      path: path31,
-      depth: path31.length - 1,
+      path: path33,
+      depth: path33.length - 1,
       topLevelId,
       startedAt: start,
       status: idle ? "idle" : "running"
@@ -10666,9 +12028,9 @@ function getActivitySnapshot(state, now = Date.now()) {
   const brokerNames = new Set(broker.map((worker) => worker.name));
   for (const target of targets) {
     if (!state.activeSubagents.has(target.topLevelId) || target.restPath.length === 0) continue;
-    const path31 = target.display.split(" > ");
-    if (endpoint && !brokerNames.has(path31.at(-1))) continue;
-    add(path31, target.topLevelId, target.startedAt, target.idle);
+    const path33 = target.display.split(" > ");
+    if (endpoint && !brokerNames.has(path33.at(-1))) continue;
+    add(path33, target.topLevelId, target.startedAt, target.idle);
   }
   for (const [id, active] of state.activeSubagents) {
     const target = roots2.get(id);
@@ -10683,9 +12045,9 @@ function getActivitySnapshot(state, now = Date.now()) {
     [...entries.values()].filter((entry) => entry.depth === 0).map((entry) => [entry.name, entry.topLevelId])
   );
   for (const worker of broker) {
-    const path31 = worker.path.length ? worker.path : [worker.name];
-    const id = topLevelIds.get(path31[0]) ?? entries.get(worker.name)?.topLevelId ?? -1;
-    add(path31, id, worker.startedAt, worker.idle);
+    const path33 = worker.path.length ? worker.path : [worker.name];
+    const id = topLevelIds.get(path33[0]) ?? entries.get(worker.name)?.topLevelId ?? -1;
+    add(path33, id, worker.startedAt, worker.idle);
   }
   const sorted = [...entries.values()].sort(
     (a, b) => a.depth - b.depth || a.topLevelId - b.topLevelId || a.name.localeCompare(b.name)
@@ -10705,7 +12067,7 @@ function getActivitySnapshot(state, now = Date.now()) {
 // extension/expand-command.ts
 var registryCache = /* @__PURE__ */ new WeakMap();
 function fileSignature(file) {
-  const stat = statSync12(file);
+  const stat = statSync13(file);
   return `${stat.mtimeMs}:${stat.size}`;
 }
 function resolveDetailSessionDir(state, record3) {
@@ -10891,7 +12253,7 @@ function registerMessageBatchTool(state, single) {
     description: `${single.description}
 name accepts one name or an array of names to receive the same message concurrently. Each receives only the message, not the recipient list. Duplicate names are contacted once. Optional max_subagents_allowed applies separately to each recipient. Delivery failures are reported per recipient; other deliveries are not rolled back.`,
     prepareArguments(args) {
-      if (!isRecord3(args)) return validatePreparedArguments(MessageSubagentParams, args);
+      if (!isRecord4(args)) return validatePreparedArguments(MessageSubagentParams, args);
       const normalized = {
         ...args,
         name: typeof args.name === "string" ? [args.name] : args.name
@@ -10921,11 +12283,11 @@ name accepts one name or an array of names to receive the same message concurren
           })
         );
         const recipients = results.map((result, index) => ({
-          ...isRecord3(result.details) && isRecord3(result.details.recipient) ? result.details.recipient : {},
+          ...isRecord4(result.details) && isRecord4(result.details.recipient) ? result.details.recipient : {},
           name: names[index],
           isError: Reflect.get(result, "isError") === true,
-          executionStatus: isRecord3(result.details) ? result.details.executionStatus : void 0,
-          queued: isRecord3(result.details) && result.details.queued === true,
+          executionStatus: isRecord4(result.details) ? result.details.executionStatus : void 0,
+          queued: isRecord4(result.details) && result.details.queued === true,
           status: result.content.filter((part) => part.type === "text").map((part) => part.text).join("\n")
         }));
         const isError = recipients.some((recipient) => recipient.isError);
@@ -10963,13 +12325,13 @@ name accepts one name or an array of names to receive the same message concurren
       return container;
     },
     renderResult(result, options, theme, context) {
-      if (!Array.isArray(context.args.name) || isRecord3(result.details) && isRecord3(result.details.recipient)) {
+      if (!Array.isArray(context.args.name) || isRecord4(result.details) && isRecord4(result.details.recipient)) {
         return single.renderResult(result, options, theme, {
           ...context,
           args: { ...context.args, name: Array.isArray(context.args.name) ? context.args.name[0] : context.args.name }
         });
       }
-      const recipients = isRecord3(result.details) && Array.isArray(result.details.recipients) ? result.details.recipients : [];
+      const recipients = isRecord4(result.details) && Array.isArray(result.details.recipients) ? result.details.recipients : [];
       if (!recipients.length)
         return renderMessageResult(result, options.expanded, theme, {
           ...context,
@@ -10977,7 +12339,7 @@ name accepts one name or an array of names to receive the same message concurren
         });
       const container = new Container2();
       for (const recipient of recipients) {
-        if (!isRecord3(recipient)) continue;
+        if (!isRecord4(recipient)) continue;
         container.addChild(
           renderMessageResult(
             {
@@ -11030,12 +12392,51 @@ function assertChildCanReceiveMessage(state, name) {
   }
 }
 
+// extension/external-message.ts
+import * as fs28 from "node:fs";
+import { setTimeout as delay4 } from "node:timers/promises";
+var PICKUP_WAIT_MS = 3e3;
+function isOwnTreeName(state, name) {
+  if ([...state.activeSubagents.values()].some((item) => item.name === name)) return true;
+  if (schedulerFor(state).snapshot().some((item) => item.name === name))
+    return true;
+  try {
+    return !!state.currentNamesFile && Object.hasOwn(readNamesRegistry(state.currentNamesFile).agents, name);
+  } catch {
+    return false;
+  }
+}
+async function messageExternalAgent(state, name, message, options = {}) {
+  const self = state.mainAgent;
+  if (!self || state.currentDepth > 0 || isOwnTreeName(state, name)) return void 0;
+  if (name.toLowerCase() === self.record.name.toLowerCase()) throw new Error(`"${name}" is your own name.`);
+  const recipient = findMainAgent(self.dir, name);
+  if (!recipient) return void 0;
+  if (options.maxSubagentsAllowed !== void 0)
+    throw new Error(`max_subagents_allowed applies only to your own subagents, not external agent "${name}".`);
+  const file = postExternalMessage(self.dir, recipient, {
+    from: self.record.name,
+    fromCwd: self.record.cwd,
+    message,
+    sentAt: Date.now()
+  });
+  const how = recipient.status === "running" ? "steered while running" : "woken from idle";
+  const deadline = Date.now() + (options.pickupWaitMs ?? PICKUP_WAIT_MS);
+  while (Date.now() < deadline && !options.signal?.aborted) {
+    if (!fs28.existsSync(file)) return `Message delivered to external agent "${recipient.name}" (${how}).`;
+    await delay4(50);
+  }
+  return `Message queued for external agent "${recipient.name}"; it has not picked it up yet.`;
+}
+
 // extension/message-tool.ts
-function registerMessageSubagentTool(state) {
+var CHILD_DESCRIPTION = "Send the same message to one or more named subagents. Running subagents are steered; idle subagents resume with their saved context and original model settings. Returns without waiting for completion. Optional max_subagents_allowed replaces its lifetime descendant cap without resetting spending or refunding reserved slots. Omit to retain its allowance.";
+var EXTERNAL_DESCRIPTION = " You can also message other main agents on this machine by the names discover_external_agents lists, for example to coordinate shared resources. Running agents are steered and idle ones wake up; they can reply to you the same way. max_subagents_allowed does not apply to external agents.";
+function registerMessageAgentTool(state) {
   registerMessageBatchTool(state, {
-    name: "message_subagent",
-    label: "Message subagent",
-    description: state.configuredToolPrompts.message_subagent ?? "Send the same message to one or more named subagents. Running subagents are steered; idle subagents resume with their saved context and original model settings. Returns without waiting for completion. Optional max_subagents_allowed replaces its lifetime descendant cap without resetting spending or refunding reserved slots. Omit to retain its allowance.",
+    name: MESSAGE_AGENT_TOOL_NAME,
+    label: "Message agent",
+    description: configuredMessagePrompt(state) ?? `${CHILD_DESCRIPTION}${state.currentDepth === 0 ? EXTERNAL_DESCRIPTION : ""}`,
     parameters: SingleMessageSubagentParams,
     prepareArguments: (args) => {
       if (args && typeof args === "object" && "max_subagents_allowed" in args && args.max_subagents_allowed === null) {
@@ -11078,6 +12479,11 @@ function registerMessageSubagentTool(state) {
         const { name, message, max_subagents_allowed } = validatePreparedArguments(SingleMessageSubagentParams, rawParams);
         recipient = resolveMessageRecipient(state, name);
         checkCurrent();
+        const external = await messageExternalAgent(state, name, message, {
+          maxSubagentsAllowed: max_subagents_allowed,
+          signal
+        });
+        if (external) return result(external, "sent");
         if (!state.canDelegate) throw new Error("Subagent messaging is disabled for this session.");
         assertChildCanReceiveMessage(state, name);
         recordToolCallStart(toolCallId);
@@ -11161,7 +12567,7 @@ function registerMessageSubagentTool(state) {
         }
         const hasSessionFiles = (dir) => {
           try {
-            return fs26.readdirSync(dir).some((file) => file.endsWith(".jsonl"));
+            return fs29.readdirSync(dir).some((file) => file.endsWith(".jsonl"));
           } catch {
             return false;
           }
@@ -11183,7 +12589,7 @@ function registerMessageSubagentTool(state) {
         if ("error" in marker) throw new Error(marker.error);
         marked = true;
         checkCurrent();
-        const budget = resolution.record.budget ?? createBudget(path29.join(resolution.record.sessionDir, "legacy-budget"), 0);
+        const budget = resolution.record.budget ?? createBudget(path31.join(resolution.record.sessionDir, "legacy-budget"), 0);
         overrideBudget(budget);
         const settings = originalModelSettings(resolution.record);
         await updateNameRecord(namesFile, name, { lastResumePrompt: message, ...settings });
@@ -11262,7 +12668,7 @@ function registerMessageSubagentTool(state) {
       const cache = context?.state ?? {};
       if (!cache.recipient || cache.recipient.name !== name) cache.recipient = resolveMessageRecipient(state, name);
       return new Text2(
-        `${theme.fg("toolTitle", theme.bold("message subagent "))}${theme.fg("accent", formatSubagentLabel(cache.recipient))}`,
+        `${theme.fg("toolTitle", theme.bold("message agent "))}${theme.fg("accent", formatSubagentLabel(cache.recipient))}`,
         0,
         0
       );
@@ -11314,8 +12720,8 @@ function createLeadMessageTool() {
         };
       }
       const line = encodeLeadMessage(message);
-      await new Promise((resolve11, reject) => {
-        process.stderr.write(line, (error) => error ? reject(error) : resolve11());
+      await new Promise((resolve13, reject) => {
+        process.stderr.write(line, (error) => error ? reject(error) : resolve13());
       });
       return {
         content: [{ type: "text", text: "Message queued for your immediate lead agent. No reply is awaited." }],
@@ -11397,7 +12803,7 @@ function registerStopSubagentTool(state) {
   state.pi.registerTool({
     name: STOP_SUBAGENT_TOOL_NAME,
     label: "Stop subagent",
-    description: state.configuredToolPrompts[STOP_SUBAGENT_TOOL_NAME] ?? "Immediately kill named workers and all their descendants, including detached processes, queued tasks and queued resumes at every depth. name accepts one name or an array of names, but only your own direct children may be targeted. Requests targeting grandchildren, siblings or another agent's workers return an error. Stopping a direct child still stops its entire subtree. Other branches keep running. Stops do not refund spent or reserved budget. Reports stopped, canceled, idle, or unknown for each requested name and affected descendant. A later explicit message_subagent can resume a stopped worker with a saved session.",
+    description: state.configuredToolPrompts[STOP_SUBAGENT_TOOL_NAME] ?? "Immediately kill named workers and all their descendants, including detached processes, queued tasks and queued resumes at every depth. name accepts one name or an array of names, but only your own direct children may be targeted. Requests targeting grandchildren, siblings or another agent's workers return an error. Stopping a direct child still stops its entire subtree. Other branches keep running. Stops do not refund spent or reserved budget. Reports stopped, canceled, idle, or unknown for each requested name and affected descendant. A later explicit message_agent can resume a stopped worker with a saved session.",
     parameters: StopSubagentParams,
     prepareArguments: (args) => validatePreparedArguments(StopSubagentParams, args),
     async execute(toolCallId, rawParams, signal) {
@@ -11464,6 +12870,48 @@ function registerStopSubagentTool(state) {
   });
 }
 
+// extension/discover-tool.ts
+import { Type as Type4 } from "@sinclair/typebox";
+var parameters2 = Type4.Object(
+  {
+    query: Type4.Optional(
+      Type4.String({ description: "Case-insensitive filter matched against agent names and working directories." })
+    ),
+    page: Type4.Optional(Type4.Integer({ minimum: 1, description: "1-based page number. Defaults to 1." })),
+    page_size: Type4.Optional(
+      Type4.Integer({ minimum: 1, maximum: 100, description: "Agents per page, 1-100. Defaults to 20." })
+    )
+  },
+  { additionalProperties: false }
+);
+function registerDiscoverExternalAgentsTool(state) {
+  state.pi.registerTool({
+    name: DISCOVER_EXTERNAL_AGENTS_TOOL_NAME,
+    label: "Discover external agents",
+    description: state.configuredToolPrompts[DISCOVER_EXTERNAL_AGENTS_TOOL_NAME] ?? "List other main agents running this extension on the same machine, with their names, working directories and status, paginated. Running and idle agents can both be messaged with message_agent: running agents are steered, idle ones wake up. Subagents are not listed.",
+    parameters: parameters2,
+    prepareArguments: (args) => validatePreparedArguments(parameters2, args),
+    async execute(_toolCallId, params) {
+      const self = state.mainAgent;
+      if (!self) throw new Error("This agent has no machine-wide name, so it cannot discover external agents.");
+      const query = params.query?.trim().toLowerCase();
+      const agents = listMainAgents(self.dir).filter((agent) => !(agent.pid === self.record.pid && agent.sessionId === self.record.sessionId)).filter(
+        (agent) => !query || agent.name.toLowerCase().includes(query) || agent.cwd.toLowerCase().includes(query)
+      ).map(({ name, cwd, status }) => ({ name, cwd, status }));
+      const pageSize = params.page_size ?? 20;
+      const pages = Math.max(1, Math.ceil(agents.length / pageSize));
+      const page = Math.min(params.page ?? 1, pages);
+      const items = agents.slice((page - 1) * pageSize, page * pageSize);
+      const lines = items.map((agent) => `- ${agent.name} (${agent.status}): ${agent.cwd}`);
+      const text = [
+        `You are "${self.record.name}". ${agents.length} external agent${agents.length === 1 ? "" : "s"}${query ? ` matching "${params.query}"` : ""}; page ${page} of ${pages}.`,
+        ...lines.length ? lines : ["(none)"]
+      ].join("\n");
+      return { content: [{ type: "text", text }], details: { agents: items, page, pages, total: agents.length } };
+    }
+  });
+}
+
 // extension/tool-registration.ts
 function registerToolsWithConfig(state, cwd, includeProject = false, force = false, config = loadPiSubagentsConfig(cwd, includeProject, state.sessionSettings)) {
   state.discoveredAgents = filterAgentsForPrompt(
@@ -11488,10 +12936,15 @@ function registerToolsWithConfig(state, cwd, includeProject = false, force = fal
     return;
   state.configuredToolPrompts = nextToolPrompts;
   if (state.currentDepth > 0 && !state.disabled) registerLeadMessageTool(state.pi);
+  const externalMessaging = state.currentDepth === 0 && !state.disabled;
+  if (externalMessaging) {
+    registerMessageAgentTool(state);
+    registerDiscoverExternalAgentsTool(state);
+  }
   if (!state.canDelegate && !state.toolsRegistered) return;
   state.toolsRegistered = true;
   registerSubagentsTool(state);
-  registerMessageSubagentTool(state);
+  if (!externalMessaging) registerMessageAgentTool(state);
   registerStopSubagentTool(state);
 }
 function refreshWorkerAllowance(state, ctx) {
@@ -11508,7 +12961,7 @@ function refreshWorkerAllowance(state, ctx) {
     ensureSubagentToolActive(state.pi);
   } else {
     state.pi.setActiveTools(
-      state.pi.getActiveTools().filter((name) => name !== "subagents" && name !== "message_subagent")
+      state.pi.getActiveTools().filter((name) => name !== SUBAGENT_TOOL_NAME && name !== MESSAGE_AGENT_TOOL_NAME)
     );
   }
 }
@@ -11625,11 +13078,10 @@ function applySettings(state, ctx) {
   state.maxTasksPerCall = parseNonNegativeInt(configuredEnv("PI_SUBAGENT_MAX_TASKS_PER_CALL", state.settings)) ?? DEFAULT_MAX_TASKS_PER_CALL;
   schedulerFor(state);
   registerToolsWithConfig(state, ctx.cwd, ctx.isProjectTrusted(), true, config);
-  state.pi.setActiveTools(
-    state.pi.getActiveTools().filter((name) => !isSubagentToolName(name) || name === STOP_SUBAGENT_TOOL_NAME || state.canDelegate)
-  );
+  state.pi.setActiveTools(state.pi.getActiveTools().filter((name) => isToolAvailable(state, name)));
   if (state.canDelegate) ensureSubagentToolActive(state.pi);
   updateCombinedUsageStatus(state, ctx);
+  void syncMainAgent(state, ctx);
 }
 function editable(state, ctx) {
   if (state.currentDepth > 0) {
@@ -12128,12 +13580,13 @@ function registerMessageSubagentCommand(state) {
 function registerPromptHook(state) {
   state.pi.on("before_agent_start", async (event) => {
     try {
+      const external = externalAgentsPrompt(state);
       if (!state.canDelegate) {
-        if (!state.toolsRegistered) return;
+        if (!state.toolsRegistered) return external ? { systemPrompt: `${event.systemPrompt}${external}` } : void 0;
         return {
           systemPrompt: `${event.systemPrompt}
 
-Delegation is disabled. Use stop_subagent with one worker name or an array of names to kill each target and its entire descendant subtree, including queued tasks and resumes. Other branches are unaffected; spent and reserved budget is not refunded.`
+Delegation is disabled. Use stop_subagent with one worker name or an array of names to kill each target and its entire descendant subtree, including queued tasks and resumes. Other branches are unaffected; spent and reserved budget is not refunded.${external}`
         };
       }
       const scheduler = schedulerFor(state);
@@ -12154,7 +13607,7 @@ Delegation is disabled. Use stop_subagent with one worker name or an array of na
       }
       const subagentsGuidance = state.configuredToolPrompts[SUBAGENT_TOOL_NAME] ?? `### Subagent use
 
-${getSubagentsToolDescription(hasAgentTypes)}
+${getSubagentsToolDescription(hasAgentTypes, state.currentDepth === 0)}
 
 - Maximum tasks per call: ${state.maxTasksPerCall}. Global live-worker limit across the entire nested tree: ${concurrency}. Live waiting parents also count. Currently ${running} live or stopping, ${queued} tasks queued, ${suspended} parents suspended or waiting to wake. Accepted tasks beyond that limit queue until a slot is free. Queued tasks already reserve their budget. Neither limit increases the task-wide agent budget.`;
       const delegationStackText = state.ancestorAgentStack.length > 0 ? state.ancestorAgentStack.join(" -> ") : "(root)";
@@ -12165,11 +13618,11 @@ ${getSubagentsToolDescription(hasAgentTypes)}
 - Cycle prevention: ${state.preventCycles ? "enabled" : "disabled"}
 - Current delegation stack: ${delegationStackText}
 ${state.preventCycles && hasAgentTypes ? "- Agents already in this stack are intentionally omitted from the available list. Do not request omitted agent names." : hasAgentTypes ? "- Cyclic delegation is allowed by configuration." : "- Untyped workers are limited by depth and budget, not agent-type cycles."}`;
-      const resumeGuidance = state.configuredToolPrompts[MESSAGE_SUBAGENT_TOOL_NAME] ?? `### Subagent messages
+      const resumeGuidance = configuredMessagePrompt(state) ?? `### Subagent messages
 
 Launches return immediately with durable worker names and started or queued status. Launches and named resumes at every depth share the same tree-global live-worker limit. Idle parents can be checkpointed and unloaded so children run first, then resume from their saved session when capacity is free. Each worker's completion arrives as a steering message, waking you if idle. Keep working rather than waiting on the launch tool.
 
-Use \`message_subagent\` with { "name": "John", "message": "Now also update the tests." } to steer one of your own direct children or wake it with its saved context and original model settings. Do not address grandchildren, siblings, ancestors or another agent's workers; those requests return errors. A suspended parent cannot receive manual messages until it has resumed. Set "name" to an array, e.g. ["John", "Maria"], to send the same message to several workers concurrently. Each recipient sees only the message, never the recipient list.
+Use \`message_agent\` with { "name": "John", "message": "Now also update the tests." } to steer one of your own direct children or wake it with its saved context and original model settings. Do not address grandchildren, siblings, ancestors or another agent's workers; those requests return errors. A suspended parent cannot receive manual messages until it has resumed. Set "name" to an array, e.g. ["John", "Maria"], to send the same message to several workers concurrently. Each recipient sees only the message, never the recipient list.
 
 Do not run bash sleep or poll for results. Finish your turn and go idle when there is no other work; child completions and messages wake you automatically. Keep the session open.
 
@@ -12177,7 +13630,7 @@ A message to a queued direct child is retained until it starts; it does not bypa
 
 Optional \`max_subagents_allowed\` changes the lifetime descendant cap without resetting spending. Omit it to keep the current allowance. Increases reserve slots from the original launcher; decreases do not refund slots. Names survive restarts.
 
-Workers can call \`message_lead_agent\` to notify their immediate parent without waiting for a reply. If the parent is suspended this tool returns an error; finish the task instead, and its automatic completion is retained for the parent's next wake. Reply with \`message_subagent\`; the reply wakes an idle worker.`;
+Workers can call \`message_lead_agent\` to notify their immediate parent without waiting for a reply. If the parent is suspended this tool returns an error; finish the task instead, and its automatic completion is retained for the parent's next wake. Reply with \`message_agent\`; the reply wakes an idle worker.`;
       const stopGuidance = state.configuredToolPrompts[STOP_SUBAGENT_TOOL_NAME] ?? `### Stop subagents
 
 Use \`stop_subagent\` with { "name": "John" } or { "name": ["John", "Maria"] } when work is no longer needed. Only your own direct children may be targeted. It kills each targeted child and all descendants, including detached processes and queued tasks or resumes, without stopping other branches. Stops do not refund spent or reserved budget. It reports stopped, canceled, idle, or unknown for each name. Canceled work does not restart automatically. A later explicit message can resume a stopped worker if it has a saved session. This tool remains available after delegation is disabled.`;
@@ -12196,7 +13649,7 @@ ${delegationGuardGuidance}
 
 ${resumeGuidance}
 
-${stopGuidance}`
+${stopGuidance}${external}`
       };
     } catch (err) {
       console.error("[pi-subagent] Error in before_agent_start:", err);
@@ -12380,7 +13833,7 @@ var ADOPTION_TIMEOUT_MS = 6e4;
 function takeSlot() {
   const value = Reflect.get(globalThis, SLOT);
   Reflect.deleteProperty(globalThis, SLOT);
-  if (!isRecord4(value)) return void 0;
+  if (!isRecord3(value)) return void 0;
   const stop = value.stop;
   if (typeof stop !== "function") return void 0;
   return {
@@ -12410,7 +13863,7 @@ function publishReloadHandoff(state, teardown, timeoutMs = ADOPTION_TIMEOUT_MS) 
       handoff.release();
       if (state.reloadHandoff === handoff) state.reloadHandoff = void 0;
       const slot = Reflect.get(globalThis, SLOT);
-      if (isRecord4(slot) && slot.state === state) Reflect.deleteProperty(globalThis, SLOT);
+      if (isRecord3(slot) && slot.state === state) Reflect.deleteProperty(globalThis, SLOT);
       await teardown();
     })()
   };
@@ -12422,7 +13875,7 @@ function publishReloadHandoff(state, teardown, timeoutMs = ADOPTION_TIMEOUT_MS) 
   Reflect.set(globalThis, SLOT, { protocol: RUNTIME_PROTOCOL, pid: process.pid, state, stop: handoff.stop });
 }
 function isHandedOffState(value) {
-  return isRecord4(value) && isRecord4(value.reloadHandoff) && value.backgroundJobs instanceof Map && value.activeSubagents instanceof Map && typeof value.lifecycleGeneration === "number";
+  return isRecord3(value) && isRecord3(value.reloadHandoff) && value.backgroundJobs instanceof Map && value.activeSubagents instanceof Map && typeof value.lifecycleGeneration === "number";
 }
 function rebindState(previous, pi) {
   const fresh = createExtensionState(pi);
@@ -12466,7 +13919,7 @@ function adoptReloadHandoff(state, reason, sessionId) {
 }
 
 // extension/session-start.ts
-import * as path30 from "node:path";
+import * as path32 from "node:path";
 
 // extension/resume-offer.ts
 async function maybeOfferSubagentResume(state, ctx) {
@@ -12584,7 +14037,7 @@ function registerSessionLifecycle(state) {
     try {
       const persisted = findPersistedBudget(ctx.sessionManager.getEntries?.() ?? []);
       const inherited = process.env[SUBAGENT_BUDGET_DIR_ENV];
-      if (!persisted && inherited && !path30.isAbsolute(inherited)) {
+      if (!persisted && inherited && !path32.isAbsolute(inherited)) {
         throw new SubagentBudgetError(
           `Invalid ${SUBAGENT_BUDGET_DIR_ENV}: expected an absolute branch-ledger path. New launches are blocked.`
         );
@@ -12601,8 +14054,8 @@ function registerSessionLifecycle(state) {
     const leafId = ctx.sessionManager.getLeafId?.();
     const visibleEntries = leafId ? ctx.sessionManager.getBranch?.(leafId) ?? ctx.sessionManager.getEntries?.() ?? [] : ctx.sessionManager.getEntries?.() ?? [];
     for (const rawEntry of visibleEntries) {
-      if (!isRecord4(rawEntry)) continue;
-      const message = isRecord4(rawEntry.message) ? rawEntry.message : rawEntry;
+      if (!isRecord3(rawEntry)) continue;
+      const message = isRecord3(rawEntry.message) ? rawEntry.message : rawEntry;
       if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
       for (const part of message.content) {
         if (part?.type === "toolCall" && typeof (part.id ?? part.toolCallId) === "string" && isSubagentToolName(part.name)) {
@@ -12613,9 +14066,7 @@ function registerSessionLifecycle(state) {
     setHistoricalCallOrder(historicalCallIds);
     state.refreshRegisteredToolPrompts?.(ctx.cwd, includeProjectConfig, config);
     const active = state.pi.getActiveTools();
-    const filtered = active.filter(
-      (name) => !isSubagentToolName(name) || name === STOP_SUBAGENT_TOOL_NAME || state.canDelegate
-    );
+    const filtered = active.filter((name) => isToolAvailable(state, name));
     if (filtered.length !== active.length) state.pi.setActiveTools(filtered);
     if (state.canDelegate && !previouslyCouldDelegate) {
       ensureSubagentToolActive(state.pi);
@@ -12750,6 +14201,7 @@ function index_default(pi) {
   const state = claimReloadHandoff(pi) ?? createExtensionState(pi);
   registerResumeProvider(state);
   registerSessionLifecycle(state);
+  registerExternalAgents(state);
   registerSessionEvents(state);
   registerSubagentInterrupt(state);
   registerPromptHook(state);

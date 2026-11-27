@@ -53,7 +53,7 @@ test("project settings load after trust, refresh on session switches and can ena
       limits: { total: 99 },
     });
     await host.emit("session_start", {}, trusted);
-    assert.ok(host.getActiveTools().includes("message_subagent"));
+    assert.ok(host.getActiveTools().includes("message_agent"));
     await host.emit("before_agent_start", {}, trusted);
     assert.equal(readBudget(budgetEntry.data as { directory: string }).limit, 0, "existing allowance never resets");
     await host.emit("session_start", {}, untrusted);
@@ -80,7 +80,7 @@ test("disabled setting respects startup env precedence and trusted project disab
     const ctx = host.makeCtx([], { cwd: f.project, isProjectTrusted: () => true });
     await host.emit("session_start", {}, ctx);
     assert.equal(host.getActiveTools().includes("subagents"), false);
-    assert.equal(host.getActiveTools().includes("message_subagent"), false);
+    assert.equal(host.getActiveTools().includes("message_agent"), false);
     await host.emit("session_shutdown", {}, ctx);
   } finally {
     f.close();
@@ -101,7 +101,7 @@ test("trusted project JSON can re-enable a personally disabled extension but env
     const trusted = host.makeCtx(entries, { cwd: f.project, hasUI: false, isProjectTrusted: () => true });
     await host.emit("session_start", {}, trusted);
     assert.ok(host.getActiveTools().includes("subagents"));
-    assert.ok(host.getActiveTools().includes("message_subagent"));
+    assert.ok(host.getActiveTools().includes("message_agent"));
     const prompt = (await host.emit("before_agent_start", {}, trusted)).at(-1) as { systemPrompt: string };
     assert.match(prompt.systemPrompt, /Available Subagents/);
     await host.emit("session_start", {}, untrusted);
@@ -217,14 +217,14 @@ test("legacy resume-disable env and JSON cannot disable named-worker messaging",
     process.env.DISABLE_RESUMABLE_SUBAGENTS = "true";
     f.write(f.agent, { resume: { disabled: true, disableAuto: true } });
     const host = createExtensionHarness();
-    assert.ok(host.tools.has("message_subagent"));
+    assert.ok(host.tools.has("message_agent"));
     const ctx = host.makeCtx([], { cwd: f.project, hasUI: false });
     for (const legacyDisabled of ["true", "false", "on", "1"]) {
       process.env.DISABLE_RESUMABLE_SUBAGENTS = legacyDisabled;
       f.write(f.agent, { resume: { disabled: legacyDisabled !== "false", disableAuto: true } });
       await host.emit("session_start", {}, ctx);
       assert.ok(host.getActiveTools().includes("subagents"));
-      assert.ok(host.getActiveTools().includes("message_subagent"));
+      assert.ok(host.getActiveTools().includes("message_agent"));
     }
     await host.emit("session_shutdown", {}, ctx);
   } finally {

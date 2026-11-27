@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { randomInt } from "node:crypto";
 import { AGENT_NAMES } from "./agent-names.js";
 import { updateNamesRegistry } from "./storage/names-registry.js";
+import { takenAgentNames, withAgentNamesLock } from "./storage/agent-directory.js";
 import type { NamesRegistry, SubagentNameRecord } from "./storage/name-records.js";
 import { isRecord, sanitizePathComponent } from "./storage/values.js";
 
@@ -11,8 +12,8 @@ export * from "./storage/name-records.js";
 export { readNamesRegistry, updateNamesRegistry } from "./storage/names-registry.js";
 export { forkSessionInto } from "./storage/session-fork.js";
 
-export function getAvailableSubagentNames(registry: NamesRegistry): string[] {
-  const used = new Set(Object.keys(registry.agents).map((name) => name.toLowerCase()));
+export function getAvailableSubagentNames(registry: NamesRegistry, taken: ReadonlySet<string> = new Set()): string[] {
+  const used = new Set([...taken, ...Object.keys(registry.agents).map((name) => name.toLowerCase())]);
   return AGENT_NAMES.filter((name) => !used.has(name.toLowerCase()));
 }
 
@@ -29,20 +30,35 @@ export interface AllocateNameRequest {
 
 /**
  * Allocate unique names for a batch of subagents in one locked transaction.
+ * With `agentsDir`, names also avoid every live main agent and delegation tree on the machine.
  * Returns the generated names in request order.
  */
 export async function allocateSubagentNames(
   file: string,
   ownerSessionId: string,
   requests: AllocateNameRequest[],
+  agentsDir?: string,
 ): Promise<string[]> {
   if (requests.length === 0) return [];
+  if (agentsDir)
+    return withAgentNamesLock(agentsDir, () =>
+      allocateInTree(file, ownerSessionId, requests, takenAgentNames(agentsDir)),
+    );
+  return allocateInTree(file, ownerSessionId, requests, new Set());
+}
+
+function allocateInTree(
+  file: string,
+  ownerSessionId: string,
+  requests: AllocateNameRequest[],
+  taken: ReadonlySet<string>,
+): Promise<string[]> {
   return updateNamesRegistry(file, (registry) => {
     const names: string[] = [];
-    const available = getAvailableSubagentNames(registry);
+    const available = getAvailableSubagentNames(registry, taken);
     if (available.length < requests.length) {
       throw new Error(
-        `The ${AGENT_NAMES.length}-name subagent pool is exhausted (${available.length} available, ${requests.length} requested).`,
+        `The ${AGENT_NAMES.length}-name agent pool is exhausted (${available.length} available, ${requests.length} requested).`,
       );
     }
     for (const request of requests) {

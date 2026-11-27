@@ -89,7 +89,7 @@ test("latest Pi gives source and unpacked bundle identical tool declarations, co
       assert.ok(match, "Pi must reach session_start and emit its declarations: " + output.slice(0, 2000));
       const snapshot = JSON.parse(match[1]);
       assert.ok(snapshot.tools.includes("subagents"));
-      assert.ok(snapshot.tools.includes("message_subagent"));
+      assert.ok(snapshot.tools.includes("message_agent"));
       return snapshot;
     },
   );

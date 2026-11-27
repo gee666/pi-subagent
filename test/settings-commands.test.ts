@@ -38,15 +38,15 @@ test("enable and disable update tools while busy, including when the extension s
   try {
     await s.host.emit("session_start", {}, s.ctx);
     assert.ok(!s.host.getActiveTools().includes("subagents"));
-    assert.ok(!s.host.getActiveTools().includes("message_subagent"));
+    assert.ok(!s.host.getActiveTools().includes("message_agent"));
     s.ctx.isIdle = () => false;
     await s.command("enable");
     assert.ok(s.host.getActiveTools().includes("subagents"));
-    assert.ok(s.host.getActiveTools().includes("message_subagent"));
+    assert.ok(s.host.getActiveTools().includes("message_agent"));
     const inFlightTool = s.host.tool("subagents");
     await s.command("disable");
     assert.ok(!s.host.getActiveTools().includes("subagents"));
-    assert.ok(!s.host.getActiveTools().includes("message_subagent"));
+    assert.ok(!s.host.getActiveTools().includes("message_agent"));
     assert.ok(s.host.getActiveTools().includes("stop_subagent"));
     const staleResult = await inFlightTool.execute(
       "stale-call",
@@ -55,7 +55,7 @@ test("enable and disable update tools while busy, including when the extension s
     );
     assert.match(JSON.stringify(staleResult.content), /delegation is disabled/);
     await s.command("enable");
-    assert.ok(s.host.getActiveTools().includes("message_subagent"));
+    assert.ok(s.host.getActiveTools().includes("message_agent"));
     await s.host.emit("session_shutdown", {}, s.ctx);
   } finally {
     s.f.close();

@@ -305,7 +305,7 @@ export function createExtensionHarness(options: { confirmAnswer?: boolean; event
         return message.details.results;
       });
       // Completion order is not launch order. Preserve the call's task alignment.
-      if (name === "message_subagent") {
+      if (name === "message_agent") {
         assert.ok(args && typeof args === "object" && "name" in args);
         assert.equal(results[0].name, args.name, "completion must belong to the messaged worker");
       }

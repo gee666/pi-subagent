@@ -7,9 +7,11 @@ import { filterAgentsForPrompt } from "./policy.js";
 import { configuredEnv, SETTING_DEFINITIONS } from "../settings.js";
 import { registerSubagentsTool } from "./launch-tool.js";
 import { sameToolPrompts } from "./prompts.js";
-import { registerMessageSubagentTool } from "./message-tool.js";
+import { registerMessageAgentTool } from "./message-tool.js";
 import { registerLeadMessageTool } from "./lead-message-tool.js";
 import { registerStopSubagentTool } from "./stop-tool.js";
+import { registerDiscoverExternalAgentsTool } from "./discover-tool.js";
+import { MESSAGE_AGENT_TOOL_NAME, SUBAGENT_TOOL_NAME } from "../types.js";
 import type { ExtensionState } from "./state.js";
 
 export function registerToolsWithConfig(
@@ -41,10 +43,16 @@ export function registerToolsWithConfig(
     return;
   state.configuredToolPrompts = nextToolPrompts;
   if (state.currentDepth > 0 && !state.disabled) registerLeadMessageTool(state.pi);
+  // Main agents can always reach external agents, even with delegation disabled.
+  const externalMessaging = state.currentDepth === 0 && !state.disabled;
+  if (externalMessaging) {
+    registerMessageAgentTool(state);
+    registerDiscoverExternalAgentsTool(state);
+  }
   if (!state.canDelegate && !state.toolsRegistered) return;
   state.toolsRegistered = true;
   registerSubagentsTool(state);
-  registerMessageSubagentTool(state);
+  if (!externalMessaging) registerMessageAgentTool(state);
   registerStopSubagentTool(state);
 }
 
@@ -64,7 +72,7 @@ export function refreshWorkerAllowance(state: ExtensionState, ctx: SessionContex
     ensureSubagentToolActive(state.pi);
   } else {
     state.pi.setActiveTools(
-      state.pi.getActiveTools().filter((name) => name !== "subagents" && name !== "message_subagent"),
+      state.pi.getActiveTools().filter((name) => name !== SUBAGENT_TOOL_NAME && name !== MESSAGE_AGENT_TOOL_NAME),
     );
   }
 }

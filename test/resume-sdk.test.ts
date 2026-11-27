@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-test("installed Pi loader's message_subagent accepts strict-provider null budgets and rejects invalid calls", () => {
+test("installed Pi loader's message_agent accepts strict-provider null budgets and rejects invalid calls", () => {
   fs.mkdirSync("tmp", { recursive: true });
   const root = fs.mkdtempSync(path.resolve("tmp/resume-sdk-"));
   try {
@@ -19,7 +19,7 @@ test("installed Pi loader's message_subagent accepts strict-provider null budget
       const loaded = await loadExtensions([${JSON.stringify(path.resolve("index.ts"))}], ${JSON.stringify(root)});
       if (loaded.errors.length) throw new Error(JSON.stringify(loaded.errors));
       if (loaded.extensions[0].tools.has("resume_subagents")) throw new Error("Legacy tool remains registered");
-      const tool = loaded.extensions[0].tools.get("message_subagent").definition;
+      const tool = loaded.extensions[0].tools.get("message_agent").definition;
       const strictSchema = makeStrictJsonSchema(tool.parameters);
       const first = { name: "Margaret", message: "continue" };
       const second = { name: "Susan", message: "continue" };

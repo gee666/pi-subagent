@@ -9,10 +9,10 @@ import { isSubagentDetails } from "../types.js";
 import { schedulerFor } from "../extension/scheduler.js";
 import { fixture, deferred, until, assertSuccess, text, gatedRunner, sdk } from "./helpers/message-subagent.js";
 
-test("message_subagent registers one strict name/message payload and validates direct calls", async () => {
+test("message_agent registers one strict name/message payload and validates direct calls", async () => {
   const f = await fixture();
   try {
-    assert.equal(f.tool.name, "message_subagent");
+    assert.equal(f.tool.name, "message_agent");
     assert.ok(f.tool.prepareArguments);
     const valid = { name: f.name, message: "continue", max_subagents_allowed: 0 };
     assert.deepEqual(f.tool.prepareArguments(valid), { ...valid, name: [valid.name] });

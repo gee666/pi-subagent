@@ -149,7 +149,7 @@ export async function executeSingle(
 
 export async function executeParallel(
   state: ExtensionState,
-  tasks: Array<{ agent: string; task: string; intelligence?: string }>,
+  tasks: Array<{ agent: string; task: string; intelligence?: string; cwd?: string }>,
   agents: AgentConfig[],
   defaultCwd: string,
   signal: AbortSignal | undefined,

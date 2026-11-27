@@ -27,7 +27,8 @@ import { ProgressCoalescer } from "./progress-coalescer.js";
 import { WorkerScheduler, type WorkerStatus } from "./worker-scheduler.js";
 import { TreeAdmissionError, type TreeWorkerAdmission } from "./tree-admission.js";
 export async function executeParallelSubprocess(
-  tasks: Array<{ agent: string; task: string; intelligence?: string }>,
+  /** A task cwd overrides defaultCwd; project trust applies only to defaultCwd. */
+  tasks: Array<{ agent: string; task: string; intelligence?: string; cwd?: string }>,
   agents: AgentConfig[],
   defaultCwd: string,
   parentDepth: number,
@@ -242,10 +243,11 @@ export async function executeParallelSubprocess(
       let result: SingleResult;
       const onLeadMessage = extras?.onLeadMessage;
       try {
+        const taskCwd = t.cwd ?? defaultCwd;
         result = await runAgentSubprocess({
           treeAdmission,
-          cwd: defaultCwd,
-          projectTrusted: extras?.projectTrusted,
+          cwd: taskCwd,
+          projectTrusted: taskCwd === defaultCwd ? extras?.projectTrusted : false,
           settings: extras?.settings,
           agents,
           agentName: t.agent,

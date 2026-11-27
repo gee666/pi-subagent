@@ -163,7 +163,7 @@ test("owned resumes retain original settings across configuration changes and re
     const before = readBudget(budget).remaining;
     await assert.rejects(
       host.callAndWait(
-        "message_subagent",
+        "message_agent",
         "bad-resume",
         { name, message: "bad", intelligence: "missing", max_subagents_allowed: 2 },
         ctx,
@@ -171,7 +171,7 @@ test("owned resumes retain original settings across configuration changes and re
     );
     const beforeCalls = calls().length;
     const beforeNames = fs.readFileSync(namesFile, "utf8");
-    assert.equal(JSON.stringify(host.tool("message_subagent").parameters).includes('"intelligence"'), false);
+    assert.equal(JSON.stringify(host.tool("message_agent").parameters).includes('"intelligence"'), false);
     for (const intelligence of ["junior", "missing", null, 7]) {
       const invalid = { name, message: "invalid choice", max_subagents_allowed: 2, intelligence };
       const valid = { name: parallel.details.results[0].name, message: "follow up" };
@@ -182,20 +182,15 @@ test("owned resumes retain original settings across configuration changes and re
         { resumes: [valid, invalid] },
         { resumes: [invalid, valid] },
       ]) {
-        await assert.rejects(host.callAndWait("message_subagent", "invalid-resume-choice", args, ctx));
+        await assert.rejects(host.callAndWait("message_agent", "invalid-resume-choice", args, ctx));
       }
     }
     assert.equal(readBudget(budget).remaining, before);
     assert.equal(calls().length, beforeCalls, "invalid resume batches must not spawn any worker");
     assert.equal(fs.readFileSync(namesFile, "utf8"), beforeNames, "invalid resumes must not change saved names");
-    const resumed = await host.callAndWait(
-      "message_subagent",
-      "resumed-junior",
-      { name, message: "resume junior" },
-      ctx,
-    );
+    const resumed = await host.callAndWait("message_agent", "resumed-junior", { name, message: "resume junior" }, ctx);
     const resumedExpert = await host.callAndWait(
-      "message_subagent",
+      "message_agent",
       "resumed-expert",
       { name: parallel.details.results[0].name, message: "resume expert" },
       ctx,
@@ -245,7 +240,7 @@ test("owned resumes retain original settings across configuration changes and re
     fs.writeFileSync(config, JSON.stringify({ "subagents-models": [{ renamed: settings[0].junior }] }));
     await host.emit("session_start", {}, ctx);
     assert.notEqual(host.tool("subagents").parameters, initialSchema);
-    for (const tool of ["subagents", "message_subagent"]) {
+    for (const tool of ["subagents", "message_agent"]) {
       assert.equal(JSON.stringify(host.tool(tool).parameters).includes('"intelligence"'), false);
     }
     const sole = await host.callAndWait(
@@ -259,7 +254,7 @@ test("owned resumes retain original settings across configuration changes and re
     assert.equal(sole.started.details.results[0].intelligence, "renamed");
     assert.equal(flag(calls().at(-1)!.args, "--model"), "org/model");
     const soleResume = await host.callAndWait(
-      "message_subagent",
+      "message_agent",
       "sole-resume",
       { name, message: "automatic resume" },
       ctx,
@@ -280,7 +275,7 @@ test("owned resumes retain original settings across configuration changes and re
     assert.equal(flag(calls().at(-1)!.args, "--model"), "changed-parent/different");
     const disabledName = disabled.details.results[0].name!;
     const disabledResume = await host.callAndWait(
-      "message_subagent",
+      "message_agent",
       "disabled-resume",
       { name, message: "disabled resume" },
       ctx,
@@ -296,7 +291,7 @@ test("owned resumes retain original settings across configuration changes and re
       { tasks: [{ ...task("zero work"), intelligence: null }] },
       ctx,
     );
-    const zeroResume = await host.callAndWait("message_subagent", "zero-resume", { name, message: "zero resume" }, ctx);
+    const zeroResume = await host.callAndWait("message_agent", "zero-resume", { name, message: "zero resume" }, ctx);
     assert.equal(zero.details.results[0].intelligence, undefined);
     assert.equal(zeroResume.details.results[0].intelligence, "junior");
     assert.equal(flag(calls().at(-1)!.args, "--model"), "org/model");
@@ -313,7 +308,7 @@ test("owned resumes retain original settings across configuration changes and re
     const restarted = createExtensionHarness();
     await restarted.emit("session_start", {}, ctx);
     const unselected = await restarted.callAndWait(
-      "message_subagent",
+      "message_agent",
       "unselected",
       { name: disabledName, message: "unselected remains unselected" },
       ctx,
@@ -327,7 +322,7 @@ test("owned resumes retain original settings across configuration changes and re
     await restarted.emit("session_start", {}, ctx);
     const beforeForeign = calls().length;
     for (const task of ["foreign resume", "repeated foreign resume"]) {
-      const rejected = await restarted.callAndWait("message_subagent", task, { name, message: task }, ctx);
+      const rejected = await restarted.callAndWait("message_agent", task, { name, message: task }, ctx);
       assert.equal(rejected.isError, true);
       assert.match(JSON.stringify(rejected.content), /direct children/);
     }

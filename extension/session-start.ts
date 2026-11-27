@@ -30,9 +30,9 @@ import {
 import { clearRenderCaches, setHistoricalCallOrder } from "../render.js";
 import { getDefaultSubagentSessionRoot, parseBooleanEnv, SUBAGENT_RESUME_DISABLE_ENV } from "../resume.js";
 import { RESUME_PROVIDER } from "../shared.js";
-import { isSubagentToolName, STOP_SUBAGENT_TOOL_NAME } from "../types.js";
+import { isSubagentToolName } from "../types.js";
 import { getRestorableModel } from "./models.js";
-import { ensureSubagentToolActive, filterAgentsForPrompt } from "./policy.js";
+import { ensureSubagentToolActive, filterAgentsForPrompt, isToolAvailable } from "./policy.js";
 import { maybeOfferSubagentResume } from "./resume-offer.js";
 import {
   clearSessionTasks,
@@ -131,9 +131,7 @@ export function registerSessionLifecycle(state: ExtensionState): void {
     state.refreshRegisteredToolPrompts?.(ctx.cwd, includeProjectConfig, config);
     // Launch and messaging tools share the session delegation gate.
     const active = state.pi.getActiveTools();
-    const filtered = active.filter(
-      (name) => !isSubagentToolName(name) || name === STOP_SUBAGENT_TOOL_NAME || state.canDelegate,
-    );
+    const filtered = active.filter((name) => isToolAvailable(state, name));
     if (filtered.length !== active.length) state.pi.setActiveTools(filtered);
     if (state.canDelegate && !previouslyCouldDelegate) {
       ensureSubagentToolActive(state.pi);

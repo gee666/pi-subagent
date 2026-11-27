@@ -2,7 +2,13 @@ import { configuredEnv, type SubagentSettings } from "../settings.js";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type AgentConfig, filterAdvertisedAgents, isAgentEnabledAtLayer } from "../agents.js";
 import { parseBoolean, parseNonNegativeInt } from "../shared.js";
-import { MESSAGE_SUBAGENT_TOOL_NAME, STOP_SUBAGENT_TOOL_NAME, SUBAGENT_TOOL_NAME } from "../types.js";
+import {
+  DISCOVER_EXTERNAL_AGENTS_TOOL_NAME,
+  isSubagentToolName,
+  MESSAGE_AGENT_TOOL_NAME,
+  STOP_SUBAGENT_TOOL_NAME,
+  SUBAGENT_TOOL_NAME,
+} from "../types.js";
 
 export const DEFAULT_MAX_DELEGATION_DEPTH = 3;
 
@@ -248,7 +254,7 @@ export function getProjectAgentSessionKey(projectAgentsDir: string | null): stri
 
 export function ensureSubagentToolActive(pi: ExtensionAPI): void {
   const activeTools = pi.getActiveTools();
-  const wanted = [SUBAGENT_TOOL_NAME, MESSAGE_SUBAGENT_TOOL_NAME, STOP_SUBAGENT_TOOL_NAME];
+  const wanted = [SUBAGENT_TOOL_NAME, MESSAGE_AGENT_TOOL_NAME, STOP_SUBAGENT_TOOL_NAME];
   const missing = wanted.filter((tool) => !activeTools.includes(tool));
   if (missing.length > 0) {
     pi.setActiveTools([...activeTools, ...missing]);
@@ -283,4 +289,24 @@ export function isStreamingSteerInput(event: { streamingBehavior?: string }, ctx
   // Backward compatibility for older Pi versions that emitted `input` without
   // delivery metadata: non-idle input was treated as a steering message.
   return !ctx.isIdle();
+}
+
+const EXTERNAL_AGENT_TOOLS = [MESSAGE_AGENT_TOOL_NAME, DISCOVER_EXTERNAL_AGENTS_TOOL_NAME];
+
+/**
+ * Whether an extension tool may stay active. Main agents keep external messaging
+ * while delegation is off; stop_subagent always remains.
+ */
+export function isToolAvailable(
+  state: { currentDepth: number; disabled?: boolean; canDelegate: boolean },
+  tool: string,
+): boolean {
+  if (state.currentDepth === 0 && EXTERNAL_AGENT_TOOLS.includes(tool)) return !state.disabled;
+  return !isSubagentToolName(tool) || tool === STOP_SUBAGENT_TOOL_NAME || state.canDelegate;
+}
+
+export function ensureExternalAgentToolsActive(pi: ExtensionAPI): void {
+  const active = pi.getActiveTools();
+  const missing = EXTERNAL_AGENT_TOOLS.filter((tool) => !active.includes(tool));
+  if (missing.length > 0) pi.setActiveTools([...active, ...missing]);
 }

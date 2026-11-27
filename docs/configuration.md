@@ -83,12 +83,15 @@ For each setting, an explicitly set environment variable wins over JSON, then th
 | `runner.startupRetries` | `PI_SUBAGENT_STARTUP_RETRIES` | `2` |
 | `runner.command` | `PI_SUBAGENT_PI_COMMAND` | Current runtime |
 | `runner.argsPrefix` | `PI_SUBAGENT_PI_ARGS_PREFIX` | Current entrypoint |
+| `messaging.directory` | `PI_SUBAGENT_AGENTS_DIR` | `<os temp dir>/pi-subagent-agents-<user>` |
 
 JSON switches require booleans; counts and timeouts require non-negative safe integers. `agents.confirmProject` accepts `true`, `false`, `"ask"`, `"never"`, or `"session"`. `models.fallback` and `runner.command` accept non-empty strings. `extension.exclude` and `runner.argsPrefix` accept arrays of strings. Invalid settings warn and are ignored, except an invalid `limits.total` blocks new launches.
 
 `extension.exclude` entries follow the matching rules in the README. JSON arrays preserve commas inside paths. Setting either environment alias replaces the JSON list; when both aliases are set, their CSV lists combine. Either disabling alias set to `1` or `true` disables the extension, regardless of JSON.
 
-`runner.command` and `runner.argsPrefix` are personal-only settings. Project files cannot change the executable or its startup arguments, even in trusted projects. The prefix applies only with an explicit command. For example, a personal file can contain `"runner": { "command": "node", "argsPrefix": ["/absolute/path/to/pi.js"] }`.
+`messaging.directory` holds the machine-wide registry of main-agent names, status and inboxes. Every Pi process that should see the others must use the same directory. Keep it on local storage: liveness checks use process IDs, so a directory shared between machines or between WSL and Windows would mix unrelated processes.
+
+`runner.command`, `runner.argsPrefix` and `messaging.directory` are personal-only settings. Project files cannot change the executable or its startup arguments, even in trusted projects. The prefix applies only with an explicit command. For example, a personal file can contain `"runner": { "command": "node", "argsPrefix": ["/absolute/path/to/pi.js"] }`.
 
 JSON `extension.disabled` disables session features after project settings resolve, so a trusted project can override a personal value. Environment disabling prevents registration altogether. Reload Pi after changing settings.
 
@@ -96,7 +99,7 @@ Only user-configurable extension variables have JSON counterparts. Inherited run
 
 ## Session settings commands
 
-Use `/subagent:settings` to list controls and their current values. Separate `/subagent:enable` and `/subagent:disable` commands avoid an ambiguous toggle. Disabling blocks new launches and resumes without stopping running workers. Whenever delegation is enabled, workers receive durable names and `message_subagent` is available. Session-open recovery always requires yes/no confirmation; tree navigation never offers recovery.
+Use `/subagent:settings` to list controls and their current values. Separate `/subagent:enable` and `/subagent:disable` commands avoid an ambiguous toggle. Disabling blocks new launches and resumes without stopping running workers. Whenever delegation is enabled, workers receive durable names and `message_agent` is available. Session-open recovery always requires yes/no confirmation; tree navigation never offers recovery.
 
 | Command | Setting or behavior |
 | --- | --- |
@@ -111,7 +114,7 @@ Use `/subagent:settings` to list controls and their current values. Separate `/s
 
 Omit a value to inspect it. Boolean commands accept `on` and `off`, also `true` and `false`. Counts require non-negative safe integers; tasks per call and concurrency require at least 1. `/subagent:max-tasks-per-call` limits submissions per call, default 20, using `limits.tasksPerCall` or `PI_SUBAGENT_MAX_TASKS_PER_CALL`. `/subagent:max-concurency` is the exact command spelling. The root initializes the shared tree-global concurrency cap, default 8, from `limits.concurrency` or `PI_SUBAGENT_MAX_CONCURRENCY`. The root command changes that shared cap for this session only; nested workers cannot loosen it.
 
-The root creates one shared cross-process FIFO queue and descendants inherit it. All calls throughout the tree use that queue, including resumes of saved idle workers. Every live worker process counts toward the cap. A waiting parent can save context and exit its process to park, releasing its slot. Launch acknowledgements distinguish `started` from `queued`; they do not wait for completion. Steering a live worker does not take another concurrency slot. `message_subagent` and `stop_subagent` target only the caller's own direct children, checked against both saved owner identity and backend parent token. Grandchildren, siblings, and foreign saved workers are not valid targets. Stopping a direct child still stops its entire subtree, including queued descendants and resumes, without refunding budget reservations.
+The root creates one shared cross-process FIFO queue and descendants inherit it. All calls throughout the tree use that queue, including resumes of saved idle workers. Every live worker process counts toward the cap. A waiting parent can save context and exit its process to park, releasing its slot. Launch acknowledgements distinguish `started` from `queued`; they do not wait for completion. Steering a live worker does not take another concurrency slot. `message_agent` and `stop_subagent` target only the caller's own direct children, checked against both saved owner identity and backend parent token. Grandchildren, siblings, and foreign saved workers are not valid targets. Stopping a direct child still stops its entire subtree, including queued descendants and resumes, without refunding budget reservations.
 
 Waiting parents park instead of rejecting blocked descendants or exceeding the cap. Parking saves context and exits the actual parent process; the root broker owns child process descriptors so children and queued work survive. Parent wakes have lower priority than queued children. Spare capacity can wake a parent before all children finish. Manual messages to parked parents fail, as does a child's `message_lead_agent` while its immediate parent is parked. Wait until the parent resumes.
 
@@ -129,11 +132,14 @@ Nothing writes configuration until you run `/subagent:save-settings`. It asks yo
 
 `tool-prompts` in either settings filename replaces a tool's full model-facing description:
 
+The former `message_subagent` key is still read when `message_agent` is absent.
+
 ```json
 {
   "tool-prompts": {
     "subagents": "Your full asynchronous delegation instructions.",
-    "message_subagent": "Your full named-worker messaging instructions.",
+    "message_agent": "Your full messaging instructions.",
+    "discover_external_agents": "Your full external-agent discovery instructions.",
     "message_lead_agent": "Your full child-to-lead messaging instructions."
   }
 }
@@ -141,17 +147,17 @@ Nothing writes configuration until you run `/subagent:save-settings`. It asks yo
 
 Missing descriptions retain their defaults. Overrides change written guidance, not schemas, budget checks, or runtime limits. Keep instructions to estimate worker counts and avoid unnecessary delegation.
 
-Describe launch results as immediate `started` or `queued` acknowledgements, not final output. Completion arrives as lead steering. `message_subagent` steers running workers or resumes idle ones; the child-only `message_lead_agent` sends nonblocking lead steering. Both completion and child messages wake an idle lead.
+Describe launch results as immediate `started` or `queued` acknowledgements, not final output. Completion arrives as lead steering. `message_agent` steers running workers or resumes idle ones; the child-only `message_lead_agent` sends nonblocking lead steering. Both completion and child messages wake an idle lead.
 
 ## Human messaging and live activity
 
-`/message_subagent` selects live targets before asking for message text. Choose `All (+nested)` for all live workers, `All` for top-level workers, `Youngest` for live workers without running descendants, or `Names (e.g. John, Maria)` for comma-separated names or nested paths. There is no `No` choice; Esc cancels. Automatic broadcast interception of ordinary user input has been removed. This human command is separate from the `message_subagent` model tool, which can also resume a saved worker.
+`/message_subagent` selects live targets before asking for message text. Choose `All (+nested)` for all live workers, `All` for top-level workers, `Youngest` for live workers without running descendants, or `Names (e.g. John, Maria)` for comma-separated names or nested paths. There is no `No` choice; Esc cancels. Automatic broadcast interception of ordinary user input has been removed. This human command is separate from the `message_agent` model tool, which can also resume a saved worker.
 
 The TUI shows one live line above the editor, such as `Running 2: John 12s · Maria 8s`, with an overflow count and a separate idle count when needed. Timer ticks use live handles and snapshots, not session metadata or disk reads. `/subagent:expand` lists running workers by depth, top levels before nested workers, then live idle parents waiting for children, then completed or stopped history.
 
 ## Caller-selected intelligence
 
-Define named model presets in `pi-subagent.json` or `pi-subagents.json`. With two or more enabled presets, the calling model must choose a configured `intelligence` preset for every launch item. With exactly one enabled preset, the launch tool hides the argument and automatically uses that preset. With no presets, the argument is absent and existing model/thinking defaults apply to launches. `message_subagent` never offers or accepts an intelligence choice. No router or separate model-selection request is used.
+Define named model presets in `pi-subagent.json` or `pi-subagents.json`. With two or more enabled presets, the calling model must choose a configured `intelligence` preset for every launch item. With exactly one enabled preset, the launch tool hides the argument and automatically uses that preset. With no presets, the argument is absent and existing model/thinking defaults apply to launches. `message_agent` never offers or accepts an intelligence choice. No router or separate model-selection request is used.
 
 ```json
 {
@@ -193,7 +199,7 @@ Use models available in your Pi installation. Names are arbitrary, unique, non-e
 
 A selected or automatic preset overrides the parent model and agent model/thinking settings for a launch. The parent's explicit `--provider` and `--api-key` are not forwarded when a preset is selected. Named resumes use their saved provider and retain a CLI `--api-key` only when that provider matches the parent's explicit `--provider`; otherwise they drop the key. Worker providers use their configured Pi credentials. With multiple presets, omitted or `null` choices reject the entire launch batch before any worker starts or budget changes.
 
-`message_subagent` retains the worker's original effective model, thinking level, and intelligence label, whether it steers a running worker or resumes an idle one. This also applies after restart, preset changes, disabling intelligence, changing the parent model, or editing/deleting the agent definition. A worker launched without a preset remains unlabelled. Pass only `{ name, message }` and an optional `max_subagents_allowed`; any `intelligence` argument, including `null`, is invalid.
+`message_agent` retains the worker's original effective model, thinking level, and intelligence label, whether it steers a running worker or resumes an idle one. This also applies after restart, preset changes, disabling intelligence, changing the parent model, or editing/deleting the agent definition. A worker launched without a preset remains unlabelled. Pass only `{ name, message }` and an optional `max_subagents_allowed`; any `intelligence` argument, including `null`, is invalid.
 
 Tool result rows show the selected preset, for example `Nicolas (Junior/code-writer)`. Display names capitalize only the first character; configured spelling and argument values otherwise stay unchanged. Runs without a preset show `Nicolas (code-writer)`. Runs without an agent type show `Nicolas (Junior)`, or just `Nicolas` when neither qualifier exists. Agent types come only from user-created definitions. With no available types, the launch schema omits `agent` and uses a default worker without agent-specific instructions. Durable results retain their own preset name, and the name registry retains the initial choice. The `/subagent:expand` picker shows the initial preset beside each agent type and lets you search by preset name. Its transcript view shows each task's or resumed turn's recorded intelligence alongside its actual transcript model and thinking level. Later messages do not relabel earlier work. Missing model or thinking metadata remains `unknown`, even when a preset name is known.
 
@@ -240,12 +246,13 @@ Cycle-blocked tasks fail individually; legal siblings still run. A nested tool e
 | `PI_SUBAGENT_STARTUP_RETRIES` | `2` | Fresh retries after startup timeout |
 | `PI_SUBAGENT_PI_COMMAND` | Current runtime | Explicit launch command for embedded hosts |
 | `PI_SUBAGENT_PI_ARGS_PREFIX` | Current entrypoint | JSON argument array for the explicit command |
+| `PI_SUBAGENT_AGENTS_DIR` | `<os temp dir>/pi-subagent-agents-<user>` | Machine-wide main-agent registry and inboxes |
 
 Once a worker has started its first turn, it is never killed for being quiet. Tools, rate-limit waits and the agent itself may run indefinitely; provider stalls are bounded inside Pi by its HTTP/WebSocket idle timeouts and retries. Use `stop_subagent` to end a worker you no longer need. Startup timeout and cancellation terminate the process tree and bound cleanup even if the OS never reports closure. The former `runner.idleTimeoutMs` / `PI_SUBAGENT_IDLE_TIMEOUT` setting was removed and is ignored.
 
 Worker-turn completion waits for `agent_settled`, not `agent_end`, because Pi may retry, compact, or continue after a low-level run ends. This wait happens in the background, not inside the lead's launch or messaging tool call.
 
-If descendants are still active at `agent_settled`, the runner reports `Idle, waiting for children.` with the worker's own last answer to the lead via steering. A live waiting parent counts toward the cap. Parking saves its context and exits the process, freeing a slot while the root broker preserves child execution. Automatic parent wakes wait behind queued children but may use spare capacity before all children finish. Manual messages and child-to-lead tool calls fail while the parent is parked. Final `Finished` status and completion steering wait until the whole subtree and resulting continuations have settled. Rejected prompts, signal exits, and exit before settlement are failures. A finished durable worker remains available for later resume through `message_subagent`.
+If descendants are still active at `agent_settled`, the runner reports `Idle, waiting for children.` with the worker's own last answer to the lead via steering. A live waiting parent counts toward the cap. Parking saves its context and exits the process, freeing a slot while the root broker preserves child execution. Automatic parent wakes wait behind queued children but may use spare capacity before all children finish. Manual messages and child-to-lead tool calls fail while the parent is parked. Final `Finished` status and completion steering wait until the whole subtree and resulting continuations have settled. Rejected prompts, signal exits, and exit before settlement are failures. A finished durable worker remains available for later resume through `message_agent`.
 
 Children inherit provider, authentication, proxy, home, temporary-directory, and Pi environment settings. On Windows, the runner normalizes `Path`/`PATH` and adds Node, `PNPM_HOME`, npm's user bin, `%LOCALAPPDATA%\\pnpm`, and `%SystemRoot%\\System32` to executable search paths.
 

@@ -43,7 +43,7 @@ test("zero-allowance workers retain stop controls but hide delegation until resu
     const resumedCtx = resumed.makeCtx(entries, { cwd: dir, hasUI: false });
     await resumed.emit("session_start", { reason: "startup" }, resumedCtx);
     assert.ok(resumed.getActiveTools().includes("subagents"));
-    assert.ok(resumed.getActiveTools().includes("message_subagent"));
+    assert.ok(resumed.getActiveTools().includes("message_agent"));
     const guidance = (await resumed.emit("before_agent_start", {}, resumedCtx)).at(-1);
     assert.ok(isRecord(guidance) && typeof guidance.systemPrompt === "string");
     assert.match(guidance.systemPrompt, /Available Subagents/);
@@ -51,12 +51,12 @@ test("zero-allowance workers retain stop controls but hide delegation until resu
     // The documented activation API also works in the same runtime.
     await host.emit("session_start", { reason: "resume" }, ctx);
     assert.ok(host.getActiveTools().includes("subagents"));
-    assert.ok(host.getActiveTools().includes("message_subagent"));
+    assert.ok(host.getActiveTools().includes("message_agent"));
 
     // Spending a positive allowance must not remove access to existing children.
     reserveSubagentBudgets(budget, "child", [task]);
     await host.emit("session_start", { reason: "reload" }, ctx);
-    assert.ok(host.getActiveTools().includes("message_subagent"));
+    assert.ok(host.getActiveTools().includes("message_agent"));
   } finally {
     tree.close();
     for (const [key, value] of Object.entries(previous)) {

@@ -128,7 +128,7 @@ test("untyped workers retain task-only prompts, budgets, names, models, and name
     assert.equal(readBudget({ directory: calls()[0].budget }).limit, 0);
     const name = first.details.results[0].name!;
     assert.ok(name);
-    const resumed = await host.callAndWait("message_subagent", "resume", { name, message: "Follow up." }, ctx);
+    const resumed = await host.callAndWait("message_agent", "resume", { name, message: "Follow up." }, ctx);
     assert.equal(resumed.isError, false, JSON.stringify(resumed.content));
     assert.equal(calls().at(-1)!.prompt, "Follow up.");
     assert.ok(calls().at(-1)!.args.includes("--session"));

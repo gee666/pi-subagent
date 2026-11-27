@@ -29,10 +29,10 @@ test("a running leaf gains delegation tools when its lead increases its allowanc
     overrideResumeBudgets(parent, [{ budget: child, max_subagents_allowed: 1 }], "main");
     await host.emit("input", { text: "You can delegate now.", source: "rpc" }, ctx);
     assert.equal(host.getActiveTools().includes("subagents"), true);
-    assert.equal(host.getActiveTools().includes("message_subagent"), true);
+    assert.equal(host.getActiveTools().includes("message_agent"), true);
     const prompt = (await host.emit("before_agent_start", {}, ctx)).at(-1) as { systemPrompt: string };
     assert.doesNotMatch(prompt.systemPrompt, /Session budget is not initialized/);
-    assert.match(prompt.systemPrompt, /message_subagent/);
+    assert.match(prompt.systemPrompt, /message_agent/);
     await host.emit("session_shutdown", {}, ctx);
   } finally {
     tree.close();

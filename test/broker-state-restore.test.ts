@@ -96,7 +96,7 @@ for (const status of ["queued", "suspended", "waking"] as const) {
       assert.equal(host.calls.setModel.length, 0, "live broker work must not trigger synthetic recovery");
       assert.deepEqual(parent.store.snapshot(), before, "watch restoration cannot claim or recreate worker slots");
       assert.equal(parent.store.get(receipt.token)?.status, status);
-      const message = await host.call("message_subagent", "check-status", { name: "Child", message: "continue" }, ctx);
+      const message = await host.call("message_agent", "check-status", { name: "Child", message: "continue" }, ctx);
       assert.match(JSON.stringify(message.content), status === "queued" ? /queued/ : /suspended/);
       assert.equal(parent.store.get(receipt.token)?.status, status);
       await host.emit("session_shutdown", {}, ctx);

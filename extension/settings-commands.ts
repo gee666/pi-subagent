@@ -5,11 +5,11 @@ import { configuredEnv, withSessionSettings, type SettingEnv } from "../settings
 import { DEFAULT_MAX_TASKS_PER_CALL, parseNonNegativeInt } from "../shared.js";
 import { saveSubagentSettings } from "../storage/save-settings.js";
 import { subagentDisabled } from "../runner/extension-policy.js";
-import { ensureSubagentToolActive, resolveDelegationDepthConfig } from "./policy.js";
+import { syncMainAgent } from "./external-agents.js";
+import { ensureSubagentToolActive, isToolAvailable, resolveDelegationDepthConfig } from "./policy.js";
 import { updateCombinedUsageStatus } from "./runtime.js";
 import { registerToolsWithConfig } from "./tool-registration.js";
 import { schedulerFor } from "./scheduler.js";
-import { isSubagentToolName, STOP_SUBAGENT_TOOL_NAME } from "../types.js";
 import type { ExtensionState } from "./state.js";
 
 type Control = {
@@ -134,13 +134,10 @@ function applySettings(state: ExtensionState, ctx: ExtensionCommandContext): voi
     parseNonNegativeInt(configuredEnv("PI_SUBAGENT_MAX_TASKS_PER_CALL", state.settings)) ?? DEFAULT_MAX_TASKS_PER_CALL;
   schedulerFor(state);
   registerToolsWithConfig(state, ctx.cwd, ctx.isProjectTrusted(), true, config);
-  state.pi.setActiveTools(
-    state.pi
-      .getActiveTools()
-      .filter((name) => !isSubagentToolName(name) || name === STOP_SUBAGENT_TOOL_NAME || state.canDelegate),
-  );
+  state.pi.setActiveTools(state.pi.getActiveTools().filter((name) => isToolAvailable(state, name)));
   if (state.canDelegate) ensureSubagentToolActive(state.pi);
   updateCombinedUsageStatus(state, ctx);
+  void syncMainAgent(state, ctx);
 }
 
 function editable(state: ExtensionState, ctx: ExtensionCommandContext): boolean {

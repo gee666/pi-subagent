@@ -7,7 +7,7 @@ import { validateToolArguments } from "@earendil-works/pi-ai";
 import { createBudget, reserveSubagentBudgets } from "../../budget.js";
 import { allocateSubagentNames } from "../../names.js";
 import { loadSubagentSettings } from "../../settings.js";
-import { registerMessageSubagentTool } from "../../extension/message-tool.js";
+import { registerMessageAgentTool } from "../../extension/message-tool.js";
 import { createExtensionState } from "../../extension/state.js";
 import type { RunningSubagentHandle } from "../../runner/options.js";
 import { registerSubagentsTool } from "../../extension/launch-tool.js";
@@ -54,7 +54,7 @@ export async function fixture() {
   ]);
   const ctx = toolContext({ cwd: f.project, mode: "print", hasUI: false, isProjectTrusted: () => true });
   state.latestSessionCtx = ctx;
-  registerMessageSubagentTool(state);
+  registerMessageAgentTool(state);
   assert.ok(registered);
   const tool = registered;
   return {

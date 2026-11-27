@@ -1,5 +1,5 @@
 export const BASE_SUBAGENTS_TOOL_DESCRIPTION =
-  "Submit agents asynchronously in separate processes. Returns their names immediately, without waiting for completion. All depths share one live-process cap; extra work queues. Idle parents may unload so children run first. Do not wait with bash sleep or polling. Finish your turn and go idle; messages and completions wake you automatically. Keep the session open. Use message_subagent for your direct children only; suspended parents reject manual messages. stop_subagent stops a direct child and its subtree.";
+  "Submit agents asynchronously in separate processes. Returns their names immediately, without waiting for completion. All depths share one live-process cap; extra work queues. Idle parents may unload so children run first. Do not wait with bash sleep or polling. Finish your turn and go idle; messages and completions wake you automatically. Keep the session open. Use message_agent for your direct children; suspended parents reject manual messages. stop_subagent stops a direct child and its subtree.";
 
 export const SUBAGENT_USAGE_GUIDANCE = [
   "When to launch new subagents:",
@@ -10,13 +10,19 @@ export const SUBAGENT_USAGE_GUIDANCE = [
   "5. Stop unneeded work with stop_subagent using one direct-child name or an array. It kills the child's subtree, including queued work; other branches survive. No spent or reserved slots are refunded. Explicit messaging may resume saved workers.",
 ].join("\n");
 
-export function getSubagentsToolDescription(hasAgentTypes = true): string {
-  const fields = hasAgentTypes ? "agent, task, max_subagents_allowed" : "task, max_subagents_allowed";
-  return `${BASE_SUBAGENTS_TOOL_DESCRIPTION} Pass { tasks: [{ ${fields} }] }.\n\n${SUBAGENT_USAGE_GUIDANCE}`;
+export function getSubagentsToolDescription(hasAgentTypes = true, allowCwd = false): string {
+  const fields = `${hasAgentTypes ? "agent, " : ""}task, max_subagents_allowed${allowCwd ? ", cwd?" : ""}`;
+  const cwd = allowCwd ? " Optional cwd runs a worker in another directory, such as a different repository." : "";
+  return `${BASE_SUBAGENTS_TOOL_DESCRIPTION} Pass { tasks: [{ ${fields} }] }.${cwd}\n\n${SUBAGENT_USAGE_GUIDANCE}`;
 }
 
 export function sameToolPrompts(left: Record<string, string>, right: Record<string, string>): boolean {
   const leftKeys = Object.keys(left);
   const rightKeys = Object.keys(right);
   return leftKeys.length === rightKeys.length && leftKeys.every((key) => left[key] === right[key]);
+}
+
+/** Custom message_agent prompt. The former message_subagent key remains accepted in config files. */
+export function configuredMessagePrompt(state: { configuredToolPrompts: Record<string, string> }): string | undefined {
+  return state.configuredToolPrompts.message_agent ?? state.configuredToolPrompts.message_subagent;
 }

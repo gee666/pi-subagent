@@ -4,6 +4,7 @@ import { resolveLaunchModelSettings } from "../runner/arguments.js";
 import { DEFAULT_AGENT, discoverAgents } from "../agents.js";
 import { isBranchBudgetAmount, SubagentBudgetError } from "../budget.js";
 import { allocateSubagentNames } from "../names.js";
+import { agentsDirectory } from "../storage/agent-directory.js";
 import { recordToolCallStart, renderCall, renderResult } from "../render.js";
 import { buildSubagentDetails, DEFAULT_DELEGATION_MODE, SUBAGENT_TOOL_NAME } from "../types.js";
 import { updateLatestBroadcastTargets } from "./broadcast.js";
@@ -28,6 +29,7 @@ import { trackProgress } from "./progress.js";
 import { getSubagentsToolDescription } from "./prompts.js";
 import { getParentModelForSubagent, getSessionDirForTask } from "./runtime.js";
 import { launchBudgets } from "./launch-budgets.js";
+import { resolveTaskCwd } from "./task-cwd.js";
 import {
   findRecoveryPlanIndex,
   getPreparedRecoveryPlan,
@@ -38,11 +40,18 @@ import type { ExtensionState } from "./state.js";
 
 export function registerSubagentsTool(state: ExtensionState) {
   const hasAgentTypes = state.discoveredAgents.length > 0;
-  const parameters = createIntelligenceSchemas(state.intelligencePresets, state.settings, hasAgentTypes).subagents;
+  const allowCwd = state.currentDepth === 0;
+  const parameters = createIntelligenceSchemas(
+    state.intelligencePresets,
+    state.settings,
+    hasAgentTypes,
+    allowCwd,
+  ).subagents;
   state.pi.registerTool({
     name: SUBAGENT_TOOL_NAME,
     label: "Subagents",
-    description: state.configuredToolPrompts[SUBAGENT_TOOL_NAME] ?? getSubagentsToolDescription(hasAgentTypes),
+    description:
+      state.configuredToolPrompts[SUBAGENT_TOOL_NAME] ?? getSubagentsToolDescription(hasAgentTypes, allowCwd),
     parameters,
     prepareArguments(args) {
       return validatePreparedArguments(
@@ -91,6 +100,7 @@ export function registerSubagentsTool(state: ExtensionState) {
                 `tasks[${index}].max_subagents_allowed is required. Use a non-negative safe integer below Number.MAX_SAFE_INTEGER, excluding the assigned agent. Use 0 for a direct worker.`,
               );
             }
+            task.cwd = resolveTaskCwd(ctx.cwd, task.cwd, index);
           }
           if (tasks.length > state.maxTasksPerCall)
             throw new SubagentBudgetError(
@@ -240,6 +250,7 @@ export function registerSubagentsTool(state: ExtensionState) {
                       sessionDir: sessionDirFor(index),
                     };
                   }),
+                  agentsDirectory(state.settings),
                 );
                 pendingAllocation.forEach(({ index }, allocIndex) => {
                   names[index] = allocated[allocIndex];

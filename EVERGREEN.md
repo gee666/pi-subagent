@@ -30,7 +30,11 @@ These internal test-only dependencies are sensitive to SDK layout changes.
 The `subagent_background` JSON record/status-key convention is this extension's own worker protocol,
 not a Pi RPC guarantee. Runtime also parses documented session JSONL and inherits CLI argument spelling.
 
+Main agents register in a machine-wide file directory (`storage/agent-directory.ts`) and use
+`agent_start`/`agent_end` for running/idle status; external messages are delivered with `sendMessage` steering.
+
 ## Weak points
+External-agent liveness relies on local PIDs plus a heartbeat; a shared directory across machines breaks it.
 Settlement versus queued steering can cause premature exit, lost completions, or duplicate continuation.
 Broker persistence, process identity, FIFO admission, parking, cancellation, and PID cleanup must agree.
 Saved branch selection, custom-message formats, owner tokens, and budget ledgers govern safe recovery.
@@ -94,3 +98,5 @@ session/custom-message schemas, branch reconstruction and resume flags; extensio
 and project trust; model/provider registration and thinking selection; TUI widgets, key events, and rendering.
 History anchors: async messaging (`5b22e77`), tree scheduling (`69a47f6`), custom-message recovery (`8c80006`),
 print keepalive (`dcd786e`), and input interrupt guards (`7598587`).
+
+Pi 1.7.0: tested with latest 1.7.0 SDK packages, including main-agent naming, external messaging and task cwd.

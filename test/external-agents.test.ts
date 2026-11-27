@@ -1,0 +1,183 @@
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import test from "node:test";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { allocateSubagentNames } from "../names.js";
+import {
+  claimMainAgentName,
+  findMainAgent,
+  listMainAgents,
+  postExternalMessage,
+  releaseMainAgent,
+  takeExternalMessages,
+  type MainAgentRecord,
+} from "../storage/agent-directory.js";
+import { createExtensionHarness, hostDouble } from "./helpers/extension.js";
+
+function tempDir(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+test("main agent names are unique per machine and avoid every live delegation tree", async () => {
+  const dir = tempDir("pi-subagent-agents-");
+  try {
+    const treeFile = path.join(dir, "tree", "subagent-names.json");
+    const [child] = await allocateSubagentNames(treeFile, "owner", [{ agent: "w", task: "t", sessionDir: "/s" }]);
+    const first = await claimMainAgentName(dir, { sessionId: "a", cwd: "/a", namesFile: treeFile, status: "idle" });
+    assert.notEqual(first.name.toLowerCase(), child.toLowerCase(), "a main agent never takes its own child's name");
+    const taken = await claimMainAgentName(dir, { preferred: first.name, sessionId: "b", cwd: "/b", status: "idle" });
+    assert.notEqual(taken.name, first.name, "a live agent keeps its name");
+    assert.notEqual(taken.name.toLowerCase(), child.toLowerCase(), "names held by live trees stay reserved");
+    const reclaimed = await claimMainAgentName(dir, {
+      preferred: first.name,
+      sessionId: "a",
+      cwd: "/a",
+      status: "idle",
+    });
+    assert.equal(reclaimed.name, first.name, "the same session reclaims its persisted name");
+
+    // Subagents of any tree avoid live main agents' names.
+    const otherTree = path.join(dir, "other", "subagent-names.json");
+    const names = await allocateSubagentNames(
+      otherTree,
+      "o",
+      Array.from({ length: 50 }, (_, index) => ({ agent: "w", task: String(index), sessionDir: `/s/${index}` })),
+      dir,
+    );
+    const held = new Set([first.name, taken.name, child].map((name) => name.toLowerCase()));
+    assert.equal(names.filter((name) => held.has(name.toLowerCase())).length, 0);
+
+    releaseMainAgent(dir, first);
+    assert.equal(findMainAgent(dir, first.name), undefined);
+    assert.deepEqual(
+      listMainAgents(dir).map((record) => record.name),
+      [taken.name],
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("records of dead processes are dropped and inbox messages are scoped to the recipient session", async () => {
+  const dir = tempDir("pi-subagent-agents-");
+  try {
+    const live = await claimMainAgentName(dir, { sessionId: "live", cwd: "/live", status: "running" });
+    const dead: MainAgentRecord = { ...live, name: "Ghost", pid: 2 ** 22 + 12345, sessionId: "dead" };
+    fs.writeFileSync(path.join(dir, "agents", "ghost.json"), JSON.stringify(dead));
+    assert.deepEqual(
+      listMainAgents(dir).map((record) => record.name),
+      [live.name],
+    );
+    assert.equal(fs.existsSync(path.join(dir, "agents", "ghost.json")), false);
+
+    postExternalMessage(
+      dir,
+      { ...live, sessionId: "previous-holder" },
+      { from: "X", fromCwd: "/x", message: "old", sentAt: 1 },
+    );
+    postExternalMessage(dir, live, { from: "Y", fromCwd: "/y", message: "first", sentAt: 2 });
+    postExternalMessage(dir, live, { from: "Z", fromCwd: "/z", message: "second", sentAt: 3 });
+    assert.deepEqual(
+      takeExternalMessages(dir, live).map((message) => message.message),
+      ["first", "second"],
+    );
+    assert.deepEqual(takeExternalMessages(dir, live), []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function mainContext(
+  host: ReturnType<typeof createExtensionHarness>,
+  sessionId: string,
+  cwd: string,
+): ExtensionContext {
+  const base = host.makeCtx([]);
+  return host.makeCtx([], {
+    cwd,
+    sessionManager: hostDouble<ExtensionContext["sessionManager"]>({
+      getLeafId: () => null,
+      getBranch: () => [],
+      getEntries: () => [],
+      getSessionId: () => sessionId,
+      getSessionFile: () => undefined,
+      getSessionDir: () => base.sessionManager.getSessionDir(),
+      getHeader: () => null,
+    }),
+  });
+}
+
+function text(result: { content: Array<{ type: string; text?: string }> }): string {
+  return result.content.map((part) => part.text ?? "").join("\n");
+}
+
+test(
+  "main agents discover each other and message_agent steers or wakes an external agent",
+  { timeout: 15000 },
+  async () => {
+    const cwdA = tempDir("pi-subagent-a-");
+    const cwdB = tempDir("pi-subagent-b-");
+    const alice = createExtensionHarness();
+    const bob = createExtensionHarness();
+    const ctxA = mainContext(alice, "session-alice", cwdA);
+    const ctxB = mainContext(bob, "session-bob", cwdB);
+    try {
+      await alice.emit("session_start", {}, ctxA);
+      await bob.emit("session_start", {}, ctxB);
+      const discover = await alice.tool("discover_external_agents").execute("d1", { query: path.basename(cwdB) }, ctxA);
+      const match = /^- (\S+) \(idle\): (.+)$/m.exec(text(discover));
+      assert.ok(match, text(discover));
+      const [, bobName, bobCwd] = match;
+      assert.equal(bobCwd, cwdB);
+      assert.doesNotMatch(text(discover), new RegExp(cwdA), "an agent never lists itself");
+      const empty = await alice.tool("discover_external_agents").execute("d2", { query: "no-such-agent-cwd" }, ctxA);
+      assert.match(text(empty), /0 external agents.*page 1 of 1\.\n\(none\)/);
+
+      const sent = await alice.call("message_agent", "m1", { name: bobName, message: "I am using port 3000." }, ctxA);
+      assert.equal(sent.isError, false, text(sent));
+      assert.match(text(sent), /delivered to external agent .*woken from idle/);
+      const delivered = bob.calls.sentMessages.find(({ message }) =>
+        String(message.content).includes("I am using port 3000."),
+      );
+      assert.ok(delivered, "the recipient receives the message");
+      assert.deepEqual(delivered.options, { deliverAs: "steer", triggerTurn: true });
+      assert.match(String(delivered.message.content), /^Message from external agent "\S+" \(cwd: .+\):/);
+
+      const prompt = await alice.emit("before_agent_start", {}, ctxA);
+      assert.match(JSON.stringify(prompt), /discover_external_agents/);
+
+      const budgeted = await alice.call(
+        "message_agent",
+        "m2",
+        { name: bobName, message: "hi", max_subagents_allowed: 1 },
+        ctxA,
+      );
+      assert.equal(budgeted.isError, true);
+      assert.match(text(budgeted), /applies only to your own subagents/);
+    } finally {
+      await alice.emit("session_shutdown", {}, ctxA);
+      await bob.emit("session_shutdown", {}, ctxB);
+      fs.rmSync(cwdA, { recursive: true, force: true });
+      fs.rmSync(cwdB, { recursive: true, force: true });
+    }
+  },
+);
+
+test("subagents neither hold machine-wide names nor see external agents", async () => {
+  const previous = process.env.PI_SUBAGENT_DEPTH;
+  process.env.PI_SUBAGENT_DEPTH = "1";
+  try {
+    const worker = createExtensionHarness();
+    const ctx = worker.makeCtx([]);
+    await worker.emit("session_start", {}, ctx);
+    assert.equal(worker.tools.has("discover_external_agents"), false);
+    const prompt = await worker.emit("before_agent_start", {}, ctx);
+    assert.doesNotMatch(JSON.stringify(prompt), /External agents/);
+    await worker.emit("session_shutdown", {}, ctx);
+  } finally {
+    if (previous === undefined) delete process.env.PI_SUBAGENT_DEPTH;
+    else process.env.PI_SUBAGENT_DEPTH = previous;
+  }
+});

@@ -39,6 +39,7 @@ function formatToolArgPreview(toolName: unknown, rawArgs: unknown): string {
         .filter(Boolean)
         .join(", ");
     }
+    case "message_agent":
     case "message_subagent":
       return truncateTo(
         `${Array.isArray(args.name) ? args.name.map((name) => stringValue(name)).join(", ") : stringValue(args.name)}: ${stringValue(args.message).replace(/\s+/g, " ").trim()}`,

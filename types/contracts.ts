@@ -7,8 +7,11 @@ import type { TranscriptMessage } from "./transcript.js";
 /** Current tool names. "subagent" is the legacy launch tool name kept for old sessions. */
 export const SUBAGENT_TOOL_NAME = "subagents";
 export const RESUME_SUBAGENTS_TOOL_NAME = "resume_subagents"; // Historical transcripts only.
-export const MESSAGE_SUBAGENT_TOOL_NAME = "message_subagent";
+export const MESSAGE_AGENT_TOOL_NAME = "message_agent";
+/** Former name of message_agent, still found in saved transcripts. */
+export const LEGACY_MESSAGE_SUBAGENT_TOOL_NAME = "message_subagent";
 export const STOP_SUBAGENT_TOOL_NAME = "stop_subagent";
+export const DISCOVER_EXTERNAL_AGENTS_TOOL_NAME = "discover_external_agents";
 export const SUBAGENT_COMPLETION_TYPE = "subagent_completion";
 export const SUBAGENT_MESSAGE_TYPE = "subagent_message";
 
@@ -22,7 +25,8 @@ export function isSubagentToolName(name: unknown): boolean {
   return (
     isSubagentLaunchToolName(name) ||
     name === RESUME_SUBAGENTS_TOOL_NAME ||
-    name === MESSAGE_SUBAGENT_TOOL_NAME ||
+    name === MESSAGE_AGENT_TOOL_NAME ||
+    name === LEGACY_MESSAGE_SUBAGENT_TOOL_NAME ||
     name === STOP_SUBAGENT_TOOL_NAME
   );
 }

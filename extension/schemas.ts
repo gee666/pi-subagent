@@ -27,6 +27,13 @@ export const TaskItem = Type.Object(
   { additionalProperties: false },
 );
 
+/** Main agents only: a worker may run in another directory. */
+const TaskCwd = Type.String({
+  minLength: 1,
+  description:
+    "Optional working directory for this worker, absolute or relative to your own. Defaults to your working directory. Resumes keep the directory the worker started in.",
+});
+
 export const SubagentParams = Type.Object(
   {
     tasks: Type.Array(TaskItem, {
@@ -98,6 +105,7 @@ export function createIntelligenceSchemas(
   presets: IntelligencePreset[] = [],
   settings?: SubagentSettings,
   hasAgentTypes = true,
+  allowCwd = false,
 ) {
   // Literal alternatives enforce validation; enum and descriptions advertise the caller's choices.
   // The tuple is non-empty whenever these dynamic schemas are exposed.
@@ -123,12 +131,14 @@ export function createIntelligenceSchemas(
     ...baseFields,
     agent: Type.Optional(agent),
     ...intelligence,
+    cwd: Type.Optional(TaskCwd),
   });
   const task = Type.Object(
     {
       ...baseFields,
       ...(hasAgentTypes ? { agent } : {}),
       ...(presets.length >= 2 && intelligenceEnabled(presets, settings) ? intelligence : {}),
+      ...(allowCwd ? { cwd: Type.Optional(TaskCwd) } : {}),
     },
     { additionalProperties: false },
   ) as unknown as typeof executionTask;
@@ -137,7 +147,7 @@ export function createIntelligenceSchemas(
     { additionalProperties: false },
   );
   const resumes = ResumeSubagentsParams;
-  return hasAgentTypes && !(presets.length >= 2 && intelligenceEnabled(presets, settings))
+  return hasAgentTypes && !allowCwd && !(presets.length >= 2 && intelligenceEnabled(presets, settings))
     ? { subagents: SubagentParams as unknown as typeof subagents, resumes }
     : { subagents, resumes };
 }

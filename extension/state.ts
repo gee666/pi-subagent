@@ -14,6 +14,7 @@ import type { SyntheticResumeState } from "./models.js";
 import { resolveDelegationDepthConfig, type DelegationDepthConfig } from "./policy.js";
 
 import type { BackgroundJob } from "./async-jobs.js";
+import type { MainAgentRecord } from "../storage/agent-directory.js";
 
 /** Live work kept across a Pi reload until the reloaded extension instance adopts it. */
 export interface ReloadHandoff {
@@ -62,6 +63,8 @@ export interface ExtensionState extends DelegationDepthConfig {
   currentNamesFile: string;
   currentOwnerId: string;
   currentBudget?: SubagentBudget;
+  /** Machine-wide identity of a main agent; subagents never hold one. */
+  mainAgent?: { dir: string; record: MainAgentRecord; timer: ReturnType<typeof setInterval> };
   budgetSetupError?: unknown;
   pendingResumePlans: ResumableSubagentCall[];
   recoveryPlansByToolCallId?: Map<string, ResumableSubagentCall>;
