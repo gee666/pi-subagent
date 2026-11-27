@@ -3,6 +3,7 @@ import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works
 import { RESUME_SUBAGENTS_TOOL_NAME } from "../types.js";
 import { displayIntelligence } from "../intelligence.js";
 import { formatSubagentLabel } from "./agent-label.js";
+import { shortenPath } from "./value.js";
 import { type ThemeFg, formatClockTime, formatTokens, statusEmoji, truncate } from "./tree-format.js";
 import type { DetailBlock, DetailChildRef, DetailUsage, SubagentDetail } from "./detail-model.js";
 import {
@@ -87,6 +88,7 @@ export function renderTurnOverviewLines(
     .join(" • ");
   out.wrap(meta, "", "dim");
   out.wrap(detailBudgetLine(detail.budget), "", "accent");
+  if (detail.cwd) out.wrap(`Working directory: ${shortenPath(detail.cwd)}`, "", "dim");
   out.wrap(
     `Model: ${block.model ?? "unknown"} • Thinking: ${block.thinkingLevel ?? "unknown"}${block.intelligence ? ` • Intelligence: ${displayIntelligence(block.intelligence)}` : ""}`,
     "",
@@ -257,6 +259,7 @@ export function renderActivityLines(detail: SubagentDetail, width: number, theme
     "dim",
   );
   out.wrap(detailBudgetLine(detail.budget), "", "accent");
+  if (detail.cwd) out.wrap(`Working directory: ${shortenPath(detail.cwd)}`, "", "dim");
   out.wrap(`session total: ${usageLine(detail.usage)}`, "", "dim");
   for (const note of detail.notes) out.wrap(note, "", "warning");
   if (tools.length) out.wrap("Press T to inspect tools across all messages", "", "muted");

@@ -2,12 +2,11 @@ import { readDetailBudget } from "./detail-budget.js";
 import { sessionFilesIn, readSessionEntries } from "./session.js";
 import { SUBAGENT_INTELLIGENCE_CUSTOM_TYPE } from "../intelligence.js";
 export { sessionFilesIn, readSessionMessages } from "./session.js";
-import * as os from "node:os";
 import type { NamesRegistry, SubagentNameRecord } from "../names.js";
 import { isSubagentDetails, isSubagentLaunchToolName, RESUME_SUBAGENTS_TOOL_NAME } from "../types.js";
 import type { DetailBlock, DetailUsage, DetailEvent, SubagentDetail } from "./detail-model.js";
 import { reconcileTranscriptChildren } from "./detail-async.js";
-import { asRecord } from "./value.js";
+import { asRecord, shortenPath } from "./value.js";
 function textOf(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -26,11 +25,6 @@ function parseTimestamp(value: unknown): number | undefined {
     if (Number.isFinite(at)) return at;
   }
   return undefined;
-}
-
-function shortenPath(value: string): string {
-  const home = os.homedir();
-  return value.startsWith(home) ? `~${value.slice(home.length)}` : value;
 }
 
 export function describeToolArgs(toolName: string, rawArgs: unknown): string {
@@ -253,11 +247,15 @@ export function buildSubagentDetail(record: SubagentNameRecord, options: { sessi
   let toolCallCount = 0;
   let model: string | undefined;
   let thinkingLevel: string | undefined;
+  let cwd: string | undefined;
 
   if (!sessionFile) {
     notes.push(`No session transcript found in ${shortenPath(sessionDir)}`);
   } else {
-    const parsed = parseTranscriptMessages(readSessionEntries(sessionFile));
+    const entries = readSessionEntries(sessionFile);
+    const header = entries.find((entry) => entry.type === "session");
+    if (typeof header?.cwd === "string" && header.cwd) cwd = header.cwd;
+    const parsed = parseTranscriptMessages(entries);
     intelligence ??= parsed.intelligence;
     model = parsed.model;
     thinkingLevel = parsed.thinkingLevel;
@@ -298,6 +296,7 @@ export function buildSubagentDetail(record: SubagentNameRecord, options: { sessi
     createdAt: record.createdAt,
     sessionDir,
     sessionFile,
+    ...(cwd ? { cwd } : {}),
     forkCount: Object.keys(record.forks ?? {}).length,
     blocks,
     usage,

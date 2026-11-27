@@ -49,6 +49,8 @@ export interface SubagentDetail {
   createdAt?: number;
   sessionDir: string;
   sessionFile?: string;
+  /** Working directory from the session header; absent until the worker has started. */
+  cwd?: string;
   forkCount: number;
   blocks: DetailBlock[];
   usage: DetailUsage;

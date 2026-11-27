@@ -4202,6 +4202,7 @@ function findPendingAsyncPlans(entries, launches) {
 }
 
 // ui/value.ts
+import * as os4 from "node:os";
 function asRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
 }
@@ -4210,6 +4211,10 @@ function finiteNumber(value) {
 }
 function stringValue(value, fallback = "") {
   return typeof value === "string" ? value : fallback;
+}
+function shortenPath(value) {
+  const home = os4.homedir();
+  return value.startsWith(home) ? `~${value.slice(home.length)}` : value;
 }
 
 // ui/agent-label.ts
@@ -4761,12 +4766,12 @@ function topLevelSummary(details, counts, options = {}) {
 }
 
 // ui/tree-live.ts
-import * as os4 from "node:os";
+import * as os5 from "node:os";
 function formatToolArgPreview(toolName, rawArgs) {
   const args = asRecord(rawArgs);
   const shorten = (value) => {
     const p = stringValue(value);
-    const home = os4.homedir();
+    const home = os5.homedir();
     return p.startsWith(home) ? `~${p.slice(home.length)}` : p;
   };
   const truncateTo = (value, n) => {
@@ -7153,13 +7158,13 @@ var SUBAGENT_FALLBACK_MODEL_ENV2 = "PI_SUBAGENT_FALLBACK_MODEL";
 
 // runner/resource-paths.ts
 import * as fs19 from "node:fs";
-import * as os5 from "node:os";
+import * as os6 from "node:os";
 import * as path22 from "node:path";
 import { fileURLToPath } from "node:url";
 function resolveExtensionArg(value) {
   if (!value) return value;
   if (value.startsWith("npm:") || value.startsWith("git:")) return value;
-  if (value.startsWith("~/")) return path22.join(os5.homedir(), value.slice(2));
+  if (value.startsWith("~/")) return path22.join(os6.homedir(), value.slice(2));
   if (path22.isAbsolute(value)) return value;
   const resolved = path22.resolve(process.cwd(), value);
   return fs19.existsSync(resolved) ? resolved : value;
@@ -7168,9 +7173,9 @@ function resolveInheritedResource(flag, value, startupCwd) {
   if (path22.isAbsolute(value)) return value;
   if (value.startsWith("file://")) return fileURLToPath(value);
   if (!/^[a-z]:/i.test(value) && (/^[a-z][a-z\d+.-]*:/i.test(value) || value.startsWith("git@"))) return value;
-  if (value === "~") return os5.homedir();
+  if (value === "~") return os6.homedir();
   if (value.startsWith("~/") || process.platform === "win32" && value.startsWith("~\\"))
-    return path22.join(os5.homedir(), value.slice(2));
+    return path22.join(os6.homedir(), value.slice(2));
   if (flag === "--theme" && !/[\\/]/.test(value) && !value.endsWith(".json") && !fs19.existsSync(path22.resolve(startupCwd, value)))
     return value;
   return path22.resolve(startupCwd, value);
@@ -8278,10 +8283,10 @@ function originalModelSettings(record3) {
 
 // runner/files.ts
 import * as fs23 from "node:fs";
-import * as os6 from "node:os";
+import * as os7 from "node:os";
 import * as path25 from "node:path";
 function writePromptToTempFile(agentName, prompt) {
-  const tmpDir = fs23.mkdtempSync(path25.join(os6.tmpdir(), "pi-subagent-"));
+  const tmpDir = fs23.mkdtempSync(path25.join(os7.tmpdir(), "pi-subagent-"));
   const safeName = agentName.replace(/[^\w.-]+/g, "_");
   const filePath = path25.join(tmpDir, `prompt-${safeName}.md`);
   fs23.writeFileSync(filePath, prompt, { encoding: "utf-8", mode: 384 });
@@ -10638,11 +10643,11 @@ function launchBudgets(state, toolCallId, taskCount, runnable, plan, sessionDirF
 
 // extension/task-cwd.ts
 import * as fs27 from "node:fs";
-import * as os7 from "node:os";
+import * as os8 from "node:os";
 import * as path31 from "node:path";
 function resolveTaskCwd(baseCwd, requested, index) {
   if (requested === void 0) return void 0;
-  const expanded = requested === "~" ? os7.homedir() : requested.startsWith("~/") ? path31.join(os7.homedir(), requested.slice(2)) : requested;
+  const expanded = requested === "~" ? os8.homedir() : requested.startsWith("~/") ? path31.join(os8.homedir(), requested.slice(2)) : requested;
   const resolved = path31.resolve(baseCwd, expanded);
   let isDirectory2 = false;
   try {
@@ -10945,9 +10950,6 @@ function detailBudgetLine(budget) {
 // extension/expand-command.ts
 import { statSync as statSync13 } from "node:fs";
 
-// ui/detail-transcript.ts
-import * as os8 from "node:os";
-
 // ui/detail-async.ts
 function validResults(details) {
   return details.results.every((raw) => {
@@ -11040,10 +11042,6 @@ function parseTimestamp(value) {
     if (Number.isFinite(at)) return at;
   }
   return void 0;
-}
-function shortenPath(value) {
-  const home = os8.homedir();
-  return value.startsWith(home) ? `~${value.slice(home.length)}` : value;
 }
 function describeToolArgs(toolName, rawArgs) {
   const args = asRecord(rawArgs);
@@ -11231,10 +11229,14 @@ function buildSubagentDetail(record3, options = {}) {
   let toolCallCount = 0;
   let model;
   let thinkingLevel;
+  let cwd;
   if (!sessionFile) {
     notes.push(`No session transcript found in ${shortenPath(sessionDir)}`);
   } else {
-    const parsed = parseTranscriptMessages(readSessionEntries(sessionFile));
+    const entries = readSessionEntries(sessionFile);
+    const header = entries.find((entry) => entry.type === "session");
+    if (typeof header?.cwd === "string" && header.cwd) cwd = header.cwd;
+    const parsed = parseTranscriptMessages(entries);
     intelligence ??= parsed.intelligence;
     model = parsed.model;
     thinkingLevel = parsed.thinkingLevel;
@@ -11273,6 +11275,7 @@ function buildSubagentDetail(record3, options = {}) {
     createdAt: record3.createdAt,
     sessionDir,
     sessionFile,
+    ...cwd ? { cwd } : {},
     forkCount: Object.keys(record3.forks ?? {}).length,
     blocks,
     usage: usage2,
@@ -11447,6 +11450,7 @@ function renderActivityLines(detail, width, theme = PLAIN_THEME) {
     "dim"
   );
   out.wrap(detailBudgetLine(detail.budget), "", "accent");
+  if (detail.cwd) out.wrap(`Working directory: ${shortenPath(detail.cwd)}`, "", "dim");
   out.wrap(`session total: ${usageLine(detail.usage)}`, "", "dim");
   for (const note of detail.notes) out.wrap(note, "", "warning");
   if (tools.length) out.wrap("Press T to inspect tools across all messages", "", "muted");
