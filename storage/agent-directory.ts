@@ -10,10 +10,7 @@ import { readNamesRegistry } from "./names-registry.js";
 import { isRecord } from "./values.js";
 
 export const AGENTS_DIR_ENV = "PI_SUBAGENT_AGENTS_DIR";
-/** A live owner rewrites its record at least this often. */
-export const HEARTBEAT_MS = 30_000;
-/** Records older than this are stale even if their pid was reused by another process. */
-const STALE_MS = 5 * 60_000;
+const REJECTED_SUFFIX = ".rejected";
 
 export type MainAgentStatus = "running" | "idle";
 
@@ -21,13 +18,13 @@ export interface MainAgentRecord {
   version: 1;
   name: string;
   pid: number;
+  /** Distinguishes a reused pid where the OS exposes process start times (Linux). */
+  pidStart?: string;
   sessionId: string;
   cwd: string;
   /** The agent's delegation-tree registry, so new names avoid its subagents. */
   namesFile?: string;
   status: MainAgentStatus;
-  startedAt: number;
-  updatedAt: number;
 }
 
 export interface ExternalMessage {
@@ -36,10 +33,20 @@ export interface ExternalMessage {
   /** Recipient session, so a later holder of the same name never reads it. */
   toSessionId: string;
   message: string;
-  sentAt: number;
 }
 
-/** Per-user default under the OS temp dir: pids are only meaningful on this machine. */
+const KNOWN_NAMES = new Map(AGENT_NAMES.map((name) => [name.toLowerCase(), name]));
+
+/** The pool spelling of a name, or undefined for anything outside the pool. */
+export function canonicalAgentName(name: string): string | undefined {
+  return KNOWN_NAMES.get(name.toLowerCase());
+}
+
+/**
+ * A local per-user location: pids are only meaningful on this machine. The temp
+ * directory is used rather than the Pi agent directory, which may be shared with
+ * another OS (e.g. WSL and Windows) whose pids mean something else.
+ */
 export function agentsDirectory(settings?: SubagentSettings): string {
   const configured = configuredEnv(AGENTS_DIR_ENV, settings);
   if (configured) return path.resolve(configured);
@@ -50,6 +57,21 @@ export function agentsDirectory(settings?: SubagentSettings): string {
     user = String(process.getuid?.() ?? "user");
   }
   return path.join(os.tmpdir(), `pi-subagent-agents-${user.replace(/[^a-zA-Z0-9_.-]+/g, "_")}`);
+}
+
+/**
+ * Create the directory or verify an existing one. Messages become prompts, so a
+ * directory another user can write to (or a symlink, e.g. planted in a shared /tmp) is refused.
+ */
+function ensureAgentsDir(dir: string): void {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const stat = fs.lstatSync(dir);
+  if (!stat.isDirectory()) throw new Error(`Agent directory ${dir} is not a real directory.`);
+  const uid = process.getuid?.();
+  if (uid === undefined) return; // Windows: the temp directory is already per-user.
+  if (stat.uid !== uid)
+    throw new Error(`Agent directory ${dir} is owned by another user. Set ${AGENTS_DIR_ENV} to a private directory.`);
+  if ((stat.mode & 0o077) !== 0) fs.chmodSync(dir, 0o700);
 }
 
 const fileKey = (name: string) => encodeURIComponent(name.toLowerCase());
@@ -63,6 +85,18 @@ function writeAtomic(file: string, value: unknown): void {
   fs.renameSync(tmp, file);
 }
 
+function processStart(pid: number): string | undefined {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    // Field 22 (starttime); fields after the parenthesized command name start at field 3.
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+  } catch {
+    return undefined;
+  }
+}
+
+const OWN_START = processStart(process.pid);
+
 function isPidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -72,14 +106,27 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
+function isLive(record: MainAgentRecord): boolean {
+  if (!isPidAlive(record.pid)) return false;
+  const start = record.pidStart === undefined ? undefined : processStart(record.pid);
+  return start === undefined || start === record.pidStart;
+}
+
+const sameHolder = (a: MainAgentRecord, b: MainAgentRecord) => a.pid === b.pid && a.sessionId === b.sessionId;
+
+export function isOwnRecord(record: MainAgentRecord, sessionId: string): boolean {
+  return record.pid === process.pid && record.sessionId === sessionId;
+}
+
 function parseRecord(value: unknown): MainAgentRecord | undefined {
   if (!isRecord(value) || value.version !== 1) return undefined;
-  const { name, pid, sessionId, cwd, namesFile, status, startedAt, updatedAt } = value;
-  if (typeof name !== "string" || typeof sessionId !== "string" || typeof cwd !== "string") return undefined;
-  if (typeof pid !== "number" || typeof startedAt !== "number" || typeof updatedAt !== "number") return undefined;
+  const { name, pid, pidStart, sessionId, cwd, namesFile, status } = value;
+  if (typeof name !== "string" || !canonicalAgentName(name)) return undefined;
+  if (typeof sessionId !== "string" || typeof cwd !== "string" || typeof pid !== "number") return undefined;
   if (status !== "running" && status !== "idle") return undefined;
   if (namesFile !== undefined && typeof namesFile !== "string") return undefined;
-  return { version: 1, name, pid, sessionId, cwd, namesFile, status, startedAt, updatedAt };
+  if (pidStart !== undefined && typeof pidStart !== "string") return undefined;
+  return { version: 1, name, pid, pidStart, sessionId, cwd, namesFile, status };
 }
 
 function readRecordFile(file: string): MainAgentRecord | undefined {
@@ -90,45 +137,44 @@ function readRecordFile(file: string): MainAgentRecord | undefined {
   }
 }
 
-const isLive = (record: MainAgentRecord, now: number) => now - record.updatedAt < STALE_MS && isPidAlive(record.pid);
-
-/** Live main agents sorted by name. Stale records are removed as they are found. */
-export function listMainAgents(dir: string, now = Date.now()): MainAgentRecord[] {
-  let files: string[];
+function recordFiles(dir: string): string[] {
   try {
-    files = fs.readdirSync(path.join(dir, "agents")).filter((file) => file.endsWith(".json"));
+    return fs
+      .readdirSync(path.join(dir, "agents"))
+      .filter((file) => file.endsWith(".json"))
+      .map((file) => path.join(dir, "agents", file));
   } catch {
     return [];
   }
-  const live: MainAgentRecord[] = [];
-  for (const file of files) {
-    const full = path.join(dir, "agents", file);
-    const record = readRecordFile(full);
-    if (record && isLive(record, now)) live.push(record);
-    else if (!record || now - record.updatedAt >= STALE_MS || !isPidAlive(record.pid)) removeStale(dir, full);
-  }
-  return live.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-function removeStale(dir: string, file: string): void {
-  try {
-    fs.rmSync(file, { force: true });
-    fs.rmSync(path.join(dir, "inbox", path.basename(file, ".json")), { recursive: true, force: true });
-  } catch {
-    /* Another process cleaned it first. */
+/** Live main agents sorted by name. Read-only; stale records are pruned under the names lock. */
+export function listMainAgents(dir: string): MainAgentRecord[] {
+  return recordFiles(dir)
+    .map(readRecordFile)
+    .filter((record): record is MainAgentRecord => !!record && isLive(record))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function pruneStale(dir: string): void {
+  for (const file of recordFiles(dir)) {
+    const record = readRecordFile(file);
+    if (!record || !isLive(record)) fs.rmSync(file, { force: true });
   }
 }
 
 export function findMainAgent(dir: string, name: string): MainAgentRecord | undefined {
+  if (!canonicalAgentName(name)) return undefined;
   const record = readRecordFile(recordFile(dir, name));
-  return record && isLive(record, Date.now()) ? record : undefined;
+  return record && isLive(record) ? record : undefined;
 }
 
 /** Serialize every machine-wide name allocation, main and subagent alike. */
 export async function withAgentNamesLock<T>(dir: string, fn: () => T | Promise<T>): Promise<T> {
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  ensureAgentsDir(dir);
   const release = await acquireNamesLock(path.join(dir, "names"));
   try {
+    pruneStale(dir);
     return await fn();
   } finally {
     release();
@@ -165,48 +211,51 @@ export interface ClaimRequest {
 
 export async function claimMainAgentName(dir: string, request: ClaimRequest): Promise<MainAgentRecord> {
   return withAgentNamesLock(dir, () => {
-    const current = request.preferred ? findMainAgent(dir, request.preferred) : undefined;
-    const ownsPreferred = current?.sessionId === request.sessionId && current.pid === process.pid;
-    const taken = takenAgentNames(dir, [request.namesFile]);
-    let name: string | undefined;
-    if (request.preferred && (ownsPreferred || !taken.has(request.preferred.toLowerCase()))) name = request.preferred;
-    if (!name) {
-      const available = AGENT_NAMES.filter((candidate) => !taken.has(candidate.toLowerCase()));
-      if (available.length === 0)
-        throw new Error(`All ${AGENT_NAMES.length} agent names are held by live agents on this machine.`);
-      name = available[randomInt(available.length)];
-    }
-    const now = Date.now();
     const record: MainAgentRecord = {
       version: 1,
-      name,
+      name: "",
       pid: process.pid,
+      ...(OWN_START !== undefined ? { pidStart: OWN_START } : {}),
       sessionId: request.sessionId,
       cwd: request.cwd,
       ...(request.namesFile ? { namesFile: request.namesFile } : {}),
       status: request.status,
-      startedAt: ownsPreferred && current ? current.startedAt : now,
-      updatedAt: now,
     };
-    writeAtomic(recordFile(dir, name), record);
+    const preferred = request.preferred ? canonicalAgentName(request.preferred) : undefined;
+    const current = preferred ? findMainAgent(dir, preferred) : undefined;
+    const taken = takenAgentNames(dir, [request.namesFile]);
+    if (preferred && (current ? sameHolder(current, record) : !taken.has(preferred.toLowerCase())))
+      record.name = preferred;
+    else {
+      const available = AGENT_NAMES.filter((candidate) => !taken.has(candidate.toLowerCase()));
+      if (available.length === 0)
+        throw new Error(`All ${AGENT_NAMES.length} agent names are held by live agents on this machine.`);
+      record.name = available[randomInt(available.length)];
+    }
+    // Leftover messages belong to a previous holder. A reload keeps its session and its messages.
+    const previous = readRecordFile(recordFile(dir, record.name));
+    if (previous?.sessionId !== record.sessionId) clearInbox(dir, record.name);
+    writeAtomic(recordFile(dir, record.name), record);
     return record;
   });
 }
 
-/** Rewrite our record. Returns false when another live agent now holds the name. */
-export function updateMainAgent(dir: string, record: MainAgentRecord): boolean {
-  const current = readRecordFile(recordFile(dir, record.name));
-  if (current && (current.pid !== record.pid || current.sessionId !== record.sessionId) && isLive(current, Date.now()))
-    return false;
-  record.updatedAt = Date.now();
-  writeAtomic(recordFile(dir, record.name), record);
-  return true;
+function clearInbox(dir: string, name: string): void {
+  fs.rmSync(inboxDir(dir, name), { recursive: true, force: true });
 }
 
+/** Rewrite our record, unless another live holder now owns the name. */
+export function updateMainAgent(dir: string, record: MainAgentRecord): void {
+  const current = readRecordFile(recordFile(dir, record.name));
+  if (current && !sameHolder(current, record) && isLive(current)) return;
+  writeAtomic(recordFile(dir, record.name), record);
+}
+
+/** Keeps the inbox: a reload reclaims the name for the same session and still wants its messages. */
 export function releaseMainAgent(dir: string, record: MainAgentRecord): void {
   const file = recordFile(dir, record.name);
   const current = readRecordFile(file);
-  if (current && current.pid === record.pid && current.sessionId === record.sessionId) fs.rmSync(file, { force: true });
+  if (current && sameHolder(current, record)) fs.rmSync(file, { force: true });
 }
 
 let messageSequence = 0;
@@ -220,15 +269,26 @@ export function postExternalMessage(dir: string, to: MainAgentRecord, message: O
   return file;
 }
 
-function parseMessage(value: unknown): ExternalMessage | undefined {
-  if (!isRecord(value)) return undefined;
-  const { from, fromCwd, toSessionId, message, sentAt } = value;
-  if (typeof from !== "string" || typeof fromCwd !== "string" || typeof toSessionId !== "string") return undefined;
-  if (typeof message !== "string" || typeof sentAt !== "number") return undefined;
-  return { from, fromCwd, toSessionId, message, sentAt };
+export type PickupState = "pending" | "delivered" | "rejected";
+
+/** Whether the recipient took a posted message. A rejection is consumed by this check. */
+export function pickupState(file: string): PickupState {
+  if (fs.existsSync(file)) return "pending";
+  const rejected = `${file}${REJECTED_SUFFIX}`;
+  if (!fs.existsSync(rejected)) return "delivered";
+  fs.rmSync(rejected, { force: true });
+  return "rejected";
 }
 
-/** Remove and return this session's pending messages in send order. Others' leftovers are discarded. */
+function parseMessage(value: unknown): ExternalMessage | undefined {
+  if (!isRecord(value)) return undefined;
+  const { from, fromCwd, toSessionId, message } = value;
+  if (typeof from !== "string" || typeof fromCwd !== "string" || typeof toSessionId !== "string") return undefined;
+  if (typeof message !== "string") return undefined;
+  return { from, fromCwd, toSessionId, message };
+}
+
+/** Remove and return this session's pending messages in send order. Messages for another session are rejected. */
 export function takeExternalMessages(dir: string, record: MainAgentRecord): ExternalMessage[] {
   const inbox = inboxDir(dir, record.name);
   let files: string[];
@@ -246,11 +306,17 @@ export function takeExternalMessages(dir: string, record: MainAgentRecord): Exte
     let parsed: ExternalMessage | undefined;
     try {
       parsed = parseMessage(JSON.parse(fs.readFileSync(full, "utf8")));
-      fs.rmSync(full, { force: true });
     } catch {
-      continue;
+      parsed = undefined; // Senders rename complete files into place, so this one is corrupt.
     }
-    if (parsed?.toSessionId === record.sessionId) messages.push(parsed);
+    try {
+      if (parsed?.toSessionId === record.sessionId) {
+        fs.rmSync(full, { force: true });
+        messages.push(parsed);
+      } else fs.renameSync(full, `${full}${REJECTED_SUFFIX}`);
+    } catch {
+      /* Retried on the next check. */
+    }
   }
   return messages;
 }

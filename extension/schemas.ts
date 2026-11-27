@@ -31,7 +31,7 @@ export const TaskItem = Type.Object(
 const TaskCwd = Type.String({
   minLength: 1,
   description:
-    "Optional working directory for this worker, absolute or relative to your own. Defaults to your working directory. Resumes keep the directory the worker started in.",
+    "Optional working directory for this worker, absolute or relative to your own. Defaults to your working directory. A different directory, even a subdirectory, runs without project trust. Resumes keep the directory the worker started in.",
 });
 
 export const SubagentParams = Type.Object(

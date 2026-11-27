@@ -25,6 +25,8 @@ export interface ResumableTask {
   agent: string;
   task: string;
   intelligence?: string;
+  /** Main-agent worker directory as given at launch; resolved again against the lead's cwd. */
+  cwd?: string;
   /** Lifetime descendant cap, excluding the assigned worker. */
   max_subagents_allowed?: number;
   /** Read-only compatibility for recorded inclusive allowances. */
@@ -115,6 +117,7 @@ function normalizeTasks(args: unknown): ResumableTask[] | null {
     const agent = task.agent ?? DEFAULT_AGENT.name;
     const intelligence = task.intelligence ?? undefined;
     if (intelligence !== undefined && typeof intelligence !== "string") return null;
+    if (task.cwd !== undefined && typeof task.cwd !== "string") return null;
     const normalized: ResumableTask = {
       agent,
       task: task.task,
@@ -128,6 +131,7 @@ function normalizeTasks(args: unknown): ResumableTask[] | null {
       agent,
       task: task.task,
       ...(normalized.intelligence !== undefined ? { intelligence: normalized.intelligence } : {}),
+      ...(task.cwd !== undefined ? { cwd: task.cwd } : {}),
       ...(size !== undefined ? { max_subagents_allowed: size - 1 } : {}),
     });
   }
@@ -278,6 +282,7 @@ export function sameTasks(a: ResumableTask[], b: ResumableTask[]): boolean {
       task.agent === other.agent &&
       task.task === other.task &&
       task.intelligence === other.intelligence &&
+      task.cwd === other.cwd &&
       (getTaskBranchSize(task) ?? 1) === (getTaskBranchSize(other) ?? 1)
     );
   });

@@ -89,7 +89,7 @@ JSON switches require booleans; counts and timeouts require non-negative safe in
 
 `extension.exclude` entries follow the matching rules in the README. JSON arrays preserve commas inside paths. Setting either environment alias replaces the JSON list; when both aliases are set, their CSV lists combine. Either disabling alias set to `1` or `true` disables the extension, regardless of JSON.
 
-`messaging.directory` holds the machine-wide registry of main-agent names, status and inboxes. Every Pi process that should see the others must use the same directory. Keep it on local storage: liveness checks use process IDs, so a directory shared between machines or between WSL and Windows would mix unrelated processes.
+`messaging.directory` holds the machine-wide registry of main-agent names, status and inboxes. Every Pi process that should see the others must use the same directory. The extension refuses a directory owned by another user or reached through a symlink, and makes its own directory private, because messages become prompts. Keep it on local storage: liveness checks use process IDs, so a directory shared between machines or between WSL and Windows would mix unrelated processes.
 
 `runner.command`, `runner.argsPrefix` and `messaging.directory` are personal-only settings. Project files cannot change the executable or its startup arguments, even in trusted projects. The prefix applies only with an explicit command. For example, a personal file can contain `"runner": { "command": "node", "argsPrefix": ["/absolute/path/to/pi.js"] }`.
 

@@ -6,14 +6,16 @@ import test from "node:test";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { allocateSubagentNames } from "../names.js";
 import {
+  canonicalAgentName,
   claimMainAgentName,
   findMainAgent,
   listMainAgents,
+  pickupState,
   postExternalMessage,
   releaseMainAgent,
   takeExternalMessages,
-  type MainAgentRecord,
 } from "../storage/agent-directory.js";
+import { AGENT_NAMES } from "../agent-names.js";
 import { createExtensionHarness, hostDouble } from "./helpers/extension.js";
 
 function tempDir(prefix: string): string {
@@ -60,30 +62,65 @@ test("main agent names are unique per machine and avoid every live delegation tr
   }
 });
 
-test("records of dead processes are dropped and inbox messages are scoped to the recipient session", async () => {
+test("dead or reused pids are not live, and messages for another session are rejected", async () => {
   const dir = tempDir("pi-subagent-agents-");
   try {
     const live = await claimMainAgentName(dir, { sessionId: "live", cwd: "/live", status: "running" });
-    const dead: MainAgentRecord = { ...live, name: "Ghost", pid: 2 ** 22 + 12345, sessionId: "dead" };
-    fs.writeFileSync(path.join(dir, "agents", "ghost.json"), JSON.stringify(dead));
+    const ghostName = AGENT_NAMES.find((name) => name !== live.name);
+    assert.ok(ghostName);
+    const ghostFile = path.join(dir, "agents", `${encodeURIComponent(ghostName.toLowerCase())}.json`);
+    fs.writeFileSync(ghostFile, JSON.stringify({ ...live, name: ghostName, pid: 2 ** 22 + 12345, sessionId: "dead" }));
     assert.deepEqual(
       listMainAgents(dir).map((record) => record.name),
       [live.name],
     );
-    assert.equal(fs.existsSync(path.join(dir, "agents", "ghost.json")), false);
+    if (fs.existsSync(`/proc/${process.pid}/stat`)) {
+      // Same pid, different process start time: a reused pid.
+      fs.writeFileSync(ghostFile, JSON.stringify({ ...live, name: ghostName, pidStart: "0", sessionId: "reused" }));
+      assert.equal(findMainAgent(dir, ghostName), undefined);
+    }
+    await claimMainAgentName(dir, { sessionId: "other", cwd: "/o", status: "idle" });
+    assert.equal(fs.existsSync(ghostFile), false, "claims prune stale records under the lock");
 
-    postExternalMessage(
+    const stale = postExternalMessage(
       dir,
       { ...live, sessionId: "previous-holder" },
-      { from: "X", fromCwd: "/x", message: "old", sentAt: 1 },
+      { from: "X", fromCwd: "/x", message: "old" },
     );
-    postExternalMessage(dir, live, { from: "Y", fromCwd: "/y", message: "first", sentAt: 2 });
-    postExternalMessage(dir, live, { from: "Z", fromCwd: "/z", message: "second", sentAt: 3 });
+    const first = postExternalMessage(dir, live, { from: "Y", fromCwd: "/y", message: "first" });
+    postExternalMessage(dir, live, { from: "Z", fromCwd: "/z", message: "second" });
+    assert.equal(pickupState(first), "pending");
     assert.deepEqual(
       takeExternalMessages(dir, live).map((message) => message.message),
       ["first", "second"],
     );
+    assert.equal(pickupState(first), "delivered");
+    assert.equal(pickupState(stale), "rejected", "the sender learns a message reached the wrong session");
     assert.deepEqual(takeExternalMessages(dir, live), []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("persisted names outside the pool are ignored and unsafe directories are refused", async () => {
+  const dir = tempDir("pi-subagent-agents-");
+  try {
+    const record = await claimMainAgentName(dir, { preferred: "..", sessionId: "s", cwd: "/s", status: "idle" });
+    assert.equal(canonicalAgentName(record.name), record.name);
+    const reclaimed = await claimMainAgentName(dir, {
+      preferred: record.name.toUpperCase(),
+      sessionId: "s",
+      cwd: "/s",
+      status: "idle",
+    });
+    assert.equal(reclaimed.name, record.name, "persisted names match case-insensitively");
+    const link = path.join(dir, "link");
+    fs.symlinkSync(tempDir("pi-subagent-target-"), link);
+    await assert.rejects(
+      claimMainAgentName(link, { sessionId: "s", cwd: "/s", status: "idle" }),
+      /not a real directory/,
+    );
+    fs.rmSync(fs.realpathSync(link), { recursive: true, force: true });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -156,6 +193,10 @@ test(
       );
       assert.equal(budgeted.isError, true);
       assert.match(text(budgeted), /applies only to your own subagents/);
+
+      await bob.emit("session_shutdown", {}, ctxB);
+      const afterQuit = await alice.call("message_agent", "m3", { name: bobName, message: "still there?" }, ctxA);
+      assert.equal(afterQuit.isError, true, "a released name is no longer an external recipient");
     } finally {
       await alice.emit("session_shutdown", {}, ctxA);
       await bob.emit("session_shutdown", {}, ctxB);

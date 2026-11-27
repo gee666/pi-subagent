@@ -1,5 +1,5 @@
 import { Type } from "@sinclair/typebox";
-import { listMainAgents } from "../storage/agent-directory.js";
+import { isOwnRecord, listMainAgents } from "../storage/agent-directory.js";
 import { validatePreparedArguments } from "./schemas.js";
 import type { ExtensionState } from "./state.js";
 import { DISCOVER_EXTERNAL_AGENTS_TOOL_NAME } from "../types.js";
@@ -31,7 +31,7 @@ export function registerDiscoverExternalAgentsTool(state: ExtensionState): void 
       if (!self) throw new Error("This agent has no machine-wide name, so it cannot discover external agents.");
       const query = params.query?.trim().toLowerCase();
       const agents = listMainAgents(self.dir)
-        .filter((agent) => !(agent.pid === self.record.pid && agent.sessionId === self.record.sessionId))
+        .filter((agent) => !isOwnRecord(agent, self.record.sessionId))
         .filter(
           (agent) => !query || agent.name.toLowerCase().includes(query) || agent.cwd.toLowerCase().includes(query),
         )

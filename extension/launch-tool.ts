@@ -93,6 +93,8 @@ export function registerSubagentsTool(state: ExtensionState) {
             };
           }
 
+          // Resolved separately: recovery matching compares the cwd exactly as the model passed it.
+          const cwds = tasks.map((task, index) => resolveTaskCwd(ctx.cwd, task.cwd, index));
           for (const [index, task] of tasks.entries()) {
             selectIntelligence(state.intelligencePresets, task.intelligence, state.settings);
             if (!isBranchBudgetAmount(task.max_subagents_allowed)) {
@@ -100,7 +102,6 @@ export function registerSubagentsTool(state: ExtensionState) {
                 `tasks[${index}].max_subagents_allowed is required. Use a non-negative safe integer below Number.MAX_SAFE_INTEGER, excluding the assigned agent. Use 0 for a direct worker.`,
               );
             }
-            task.cwd = resolveTaskCwd(ctx.cwd, task.cwd, index);
           }
           if (tasks.length > state.maxTasksPerCall)
             throw new SubagentBudgetError(
@@ -275,7 +276,7 @@ export function registerSubagentsTool(state: ExtensionState) {
             (jobSignal) =>
               executeParallel(
                 state,
-                tasks,
+                tasks.map((task, index) => ({ ...task, cwd: cwds[index] })),
                 agents,
                 ctx.cwd,
                 jobSignal,

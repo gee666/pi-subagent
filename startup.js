@@ -3023,8 +3023,11 @@ async function updateNamesRegistry(file, fn) {
 
 // storage/agent-directory.ts
 var AGENTS_DIR_ENV = "PI_SUBAGENT_AGENTS_DIR";
-var HEARTBEAT_MS = 3e4;
-var STALE_MS = 5 * 6e4;
+var REJECTED_SUFFIX = ".rejected";
+var KNOWN_NAMES = new Map(AGENT_NAMES.map((name) => [name.toLowerCase(), name]));
+function canonicalAgentName(name) {
+  return KNOWN_NAMES.get(name.toLowerCase());
+}
 function agentsDirectory(settings) {
   const configured = configuredEnv(AGENTS_DIR_ENV, settings);
   if (configured) return path9.resolve(configured);
@@ -3036,6 +3039,16 @@ function agentsDirectory(settings) {
   }
   return path9.join(os3.tmpdir(), `pi-subagent-agents-${user.replace(/[^a-zA-Z0-9_.-]+/g, "_")}`);
 }
+function ensureAgentsDir(dir) {
+  fs8.mkdirSync(dir, { recursive: true, mode: 448 });
+  const stat = fs8.lstatSync(dir);
+  if (!stat.isDirectory()) throw new Error(`Agent directory ${dir} is not a real directory.`);
+  const uid = process.getuid?.();
+  if (uid === void 0) return;
+  if (stat.uid !== uid)
+    throw new Error(`Agent directory ${dir} is owned by another user. Set ${AGENTS_DIR_ENV} to a private directory.`);
+  if ((stat.mode & 63) !== 0) fs8.chmodSync(dir, 448);
+}
 var fileKey = (name) => encodeURIComponent(name.toLowerCase());
 var recordFile = (dir, name) => path9.join(dir, "agents", `${fileKey(name)}.json`);
 var inboxDir = (dir, name) => path9.join(dir, "inbox", fileKey(name));
@@ -3045,6 +3058,15 @@ function writeAtomic(file, value) {
   fs8.writeFileSync(tmp, JSON.stringify(value), { encoding: "utf8", mode: 384 });
   fs8.renameSync(tmp, file);
 }
+function processStart(pid) {
+  try {
+    const stat = fs8.readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+  } catch {
+    return void 0;
+  }
+}
+var OWN_START = processStart(process.pid);
 function isPidAlive(pid) {
   try {
     process.kill(pid, 0);
@@ -3053,14 +3075,24 @@ function isPidAlive(pid) {
     return isRecord2(err) && err.code === "EPERM";
   }
 }
+function isLive(record3) {
+  if (!isPidAlive(record3.pid)) return false;
+  const start = record3.pidStart === void 0 ? void 0 : processStart(record3.pid);
+  return start === void 0 || start === record3.pidStart;
+}
+var sameHolder = (a, b) => a.pid === b.pid && a.sessionId === b.sessionId;
+function isOwnRecord(record3, sessionId) {
+  return record3.pid === process.pid && record3.sessionId === sessionId;
+}
 function parseRecord(value) {
   if (!isRecord2(value) || value.version !== 1) return void 0;
-  const { name, pid, sessionId, cwd, namesFile, status, startedAt, updatedAt } = value;
-  if (typeof name !== "string" || typeof sessionId !== "string" || typeof cwd !== "string") return void 0;
-  if (typeof pid !== "number" || typeof startedAt !== "number" || typeof updatedAt !== "number") return void 0;
+  const { name, pid, pidStart, sessionId, cwd, namesFile, status } = value;
+  if (typeof name !== "string" || !canonicalAgentName(name)) return void 0;
+  if (typeof sessionId !== "string" || typeof cwd !== "string" || typeof pid !== "number") return void 0;
   if (status !== "running" && status !== "idle") return void 0;
   if (namesFile !== void 0 && typeof namesFile !== "string") return void 0;
-  return { version: 1, name, pid, sessionId, cwd, namesFile, status, startedAt, updatedAt };
+  if (pidStart !== void 0 && typeof pidStart !== "string") return void 0;
+  return { version: 1, name, pid, pidStart, sessionId, cwd, namesFile, status };
 }
 function readRecordFile(file) {
   try {
@@ -3069,38 +3101,32 @@ function readRecordFile(file) {
     return void 0;
   }
 }
-var isLive = (record3, now) => now - record3.updatedAt < STALE_MS && isPidAlive(record3.pid);
-function listMainAgents(dir, now = Date.now()) {
-  let files;
+function recordFiles(dir) {
   try {
-    files = fs8.readdirSync(path9.join(dir, "agents")).filter((file) => file.endsWith(".json"));
+    return fs8.readdirSync(path9.join(dir, "agents")).filter((file) => file.endsWith(".json")).map((file) => path9.join(dir, "agents", file));
   } catch {
     return [];
   }
-  const live = [];
-  for (const file of files) {
-    const full = path9.join(dir, "agents", file);
-    const record3 = readRecordFile(full);
-    if (record3 && isLive(record3, now)) live.push(record3);
-    else if (!record3 || now - record3.updatedAt >= STALE_MS || !isPidAlive(record3.pid)) removeStale(dir, full);
-  }
-  return live.sort((a, b) => a.name.localeCompare(b.name));
 }
-function removeStale(dir, file) {
-  try {
-    fs8.rmSync(file, { force: true });
-    fs8.rmSync(path9.join(dir, "inbox", path9.basename(file, ".json")), { recursive: true, force: true });
-  } catch {
+function listMainAgents(dir) {
+  return recordFiles(dir).map(readRecordFile).filter((record3) => !!record3 && isLive(record3)).sort((a, b) => a.name.localeCompare(b.name));
+}
+function pruneStale(dir) {
+  for (const file of recordFiles(dir)) {
+    const record3 = readRecordFile(file);
+    if (!record3 || !isLive(record3)) fs8.rmSync(file, { force: true });
   }
 }
 function findMainAgent(dir, name) {
+  if (!canonicalAgentName(name)) return void 0;
   const record3 = readRecordFile(recordFile(dir, name));
-  return record3 && isLive(record3, Date.now()) ? record3 : void 0;
+  return record3 && isLive(record3) ? record3 : void 0;
 }
 async function withAgentNamesLock(dir, fn) {
-  fs8.mkdirSync(dir, { recursive: true, mode: 448 });
+  ensureAgentsDir(dir);
   const release = await acquireNamesLock(path9.join(dir, "names"));
   try {
+    pruneStale(dir);
     return await fn();
   } finally {
     release();
@@ -3124,45 +3150,45 @@ function takenAgentNames(dir, extraNamesFiles = []) {
 }
 async function claimMainAgentName(dir, request) {
   return withAgentNamesLock(dir, () => {
-    const current = request.preferred ? findMainAgent(dir, request.preferred) : void 0;
-    const ownsPreferred = current?.sessionId === request.sessionId && current.pid === process.pid;
-    const taken = takenAgentNames(dir, [request.namesFile]);
-    let name;
-    if (request.preferred && (ownsPreferred || !taken.has(request.preferred.toLowerCase()))) name = request.preferred;
-    if (!name) {
-      const available = AGENT_NAMES.filter((candidate) => !taken.has(candidate.toLowerCase()));
-      if (available.length === 0)
-        throw new Error(`All ${AGENT_NAMES.length} agent names are held by live agents on this machine.`);
-      name = available[randomInt(available.length)];
-    }
-    const now = Date.now();
     const record3 = {
       version: 1,
-      name,
+      name: "",
       pid: process.pid,
+      ...OWN_START !== void 0 ? { pidStart: OWN_START } : {},
       sessionId: request.sessionId,
       cwd: request.cwd,
       ...request.namesFile ? { namesFile: request.namesFile } : {},
-      status: request.status,
-      startedAt: ownsPreferred && current ? current.startedAt : now,
-      updatedAt: now
+      status: request.status
     };
-    writeAtomic(recordFile(dir, name), record3);
+    const preferred = request.preferred ? canonicalAgentName(request.preferred) : void 0;
+    const current = preferred ? findMainAgent(dir, preferred) : void 0;
+    const taken = takenAgentNames(dir, [request.namesFile]);
+    if (preferred && (current ? sameHolder(current, record3) : !taken.has(preferred.toLowerCase())))
+      record3.name = preferred;
+    else {
+      const available = AGENT_NAMES.filter((candidate) => !taken.has(candidate.toLowerCase()));
+      if (available.length === 0)
+        throw new Error(`All ${AGENT_NAMES.length} agent names are held by live agents on this machine.`);
+      record3.name = available[randomInt(available.length)];
+    }
+    const previous = readRecordFile(recordFile(dir, record3.name));
+    if (previous?.sessionId !== record3.sessionId) clearInbox(dir, record3.name);
+    writeAtomic(recordFile(dir, record3.name), record3);
     return record3;
   });
 }
+function clearInbox(dir, name) {
+  fs8.rmSync(inboxDir(dir, name), { recursive: true, force: true });
+}
 function updateMainAgent(dir, record3) {
   const current = readRecordFile(recordFile(dir, record3.name));
-  if (current && (current.pid !== record3.pid || current.sessionId !== record3.sessionId) && isLive(current, Date.now()))
-    return false;
-  record3.updatedAt = Date.now();
+  if (current && !sameHolder(current, record3) && isLive(current)) return;
   writeAtomic(recordFile(dir, record3.name), record3);
-  return true;
 }
 function releaseMainAgent(dir, record3) {
   const file = recordFile(dir, record3.name);
   const current = readRecordFile(file);
-  if (current && current.pid === record3.pid && current.sessionId === record3.sessionId) fs8.rmSync(file, { force: true });
+  if (current && sameHolder(current, record3)) fs8.rmSync(file, { force: true });
 }
 var messageSequence = 0;
 function postExternalMessage(dir, to, message) {
@@ -3171,12 +3197,19 @@ function postExternalMessage(dir, to, message) {
   writeAtomic(file, { ...message, toSessionId: to.sessionId });
   return file;
 }
+function pickupState(file) {
+  if (fs8.existsSync(file)) return "pending";
+  const rejected = `${file}${REJECTED_SUFFIX}`;
+  if (!fs8.existsSync(rejected)) return "delivered";
+  fs8.rmSync(rejected, { force: true });
+  return "rejected";
+}
 function parseMessage(value) {
   if (!isRecord2(value)) return void 0;
-  const { from, fromCwd, toSessionId, message, sentAt } = value;
+  const { from, fromCwd, toSessionId, message } = value;
   if (typeof from !== "string" || typeof fromCwd !== "string" || typeof toSessionId !== "string") return void 0;
-  if (typeof message !== "string" || typeof sentAt !== "number") return void 0;
-  return { from, fromCwd, toSessionId, message, sentAt };
+  if (typeof message !== "string") return void 0;
+  return { from, fromCwd, toSessionId, message };
 }
 function takeExternalMessages(dir, record3) {
   const inbox = inboxDir(dir, record3.name);
@@ -3192,11 +3225,16 @@ function takeExternalMessages(dir, record3) {
     let parsed;
     try {
       parsed = parseMessage(JSON.parse(fs8.readFileSync(full, "utf8")));
-      fs8.rmSync(full, { force: true });
     } catch {
-      continue;
+      parsed = void 0;
     }
-    if (parsed?.toSessionId === record3.sessionId) messages.push(parsed);
+    try {
+      if (parsed?.toSessionId === record3.sessionId) {
+        fs8.rmSync(full, { force: true });
+        messages.push(parsed);
+      } else fs8.renameSync(full, `${full}${REJECTED_SUFFIX}`);
+    } catch {
+    }
   }
   return messages;
 }
@@ -4159,6 +4197,7 @@ function normalizeTasks(args) {
     const agent = task.agent ?? DEFAULT_AGENT.name;
     const intelligence = task.intelligence ?? void 0;
     if (intelligence !== void 0 && typeof intelligence !== "string") return null;
+    if (task.cwd !== void 0 && typeof task.cwd !== "string") return null;
     const normalized = {
       agent,
       task: task.task,
@@ -4172,6 +4211,7 @@ function normalizeTasks(args) {
       agent,
       task: task.task,
       ...normalized.intelligence !== void 0 ? { intelligence: normalized.intelligence } : {},
+      ...task.cwd !== void 0 ? { cwd: task.cwd } : {},
       ...size !== void 0 ? { max_subagents_allowed: size - 1 } : {}
     });
   }
@@ -4275,7 +4315,7 @@ function sameTasks(a, b) {
   if (a.length !== b.length) return false;
   return a.every((task, index) => {
     const other = b[index];
-    return task.agent === other.agent && task.task === other.task && task.intelligence === other.intelligence && (getTaskBranchSize(task) ?? 1) === (getTaskBranchSize(other) ?? 1);
+    return task.agent === other.agent && task.task === other.task && task.intelligence === other.intelligence && task.cwd === other.cwd && (getTaskBranchSize(task) ?? 1) === (getTaskBranchSize(other) ?? 1);
   });
 }
 function isFinishedResult(result) {
@@ -6732,30 +6772,10 @@ function stopMainAgent(state) {
     console.warn("[pi-subagent] Failed to release main agent name:", error);
   }
 }
-async function claim(state, ctx, dir, preferred) {
-  const record3 = await claimMainAgentName(dir, {
-    preferred,
-    sessionId: state.currentSessionId,
-    cwd: ctx.cwd,
-    namesFile: state.currentNamesFile || void 0,
-    status: ctx.isIdle() ? "idle" : "running"
-  });
-  if (record3.name !== preferred) state.pi.appendEntry?.(MAIN_AGENT_CUSTOM_TYPE, { name: record3.name });
-  if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, `agent ${record3.name}`);
-  return record3;
-}
 function poll(state, generation) {
   const main = state.mainAgent;
   if (!main || !state.sessionActive || generation !== state.lifecycleGeneration) return;
   try {
-    if (Date.now() - main.record.updatedAt >= HEARTBEAT_MS && !updateMainAgent(main.dir, main.record)) {
-      const ctx = state.latestSessionCtx;
-      if (ctx)
-        void claim(state, ctx, main.dir).then((record3) => {
-          if (state.mainAgent === main) main.record = record3;
-        });
-      return;
-    }
     for (const message of takeExternalMessages(main.dir, main.record))
       notifyLead(state, formatExternalMessage(message), generation);
   } catch (error) {
@@ -6772,36 +6792,51 @@ function setStatus(state, status) {
   }
 }
 var pendingClaims = /* @__PURE__ */ new WeakMap();
+async function claim(state, ctx, dir, generation) {
+  try {
+    const preferred = persistedName(ctx.sessionManager.getEntries?.());
+    const record3 = await claimMainAgentName(dir, {
+      preferred,
+      sessionId: state.currentSessionId,
+      cwd: ctx.cwd,
+      namesFile: state.currentNamesFile || void 0,
+      status: ctx.isIdle() ? "idle" : "running"
+    });
+    if (generation !== state.lifecycleGeneration || !wantsName(state)) return releaseMainAgent(dir, record3);
+    if (record3.name !== preferred) state.pi.appendEntry?.(MAIN_AGENT_CUSTOM_TYPE, { name: record3.name });
+    if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, `agent ${record3.name}`);
+    const timer = setInterval(() => poll(state, generation), INBOX_POLL_MS);
+    timer.unref?.();
+    state.mainAgent = { dir, record: record3, timer };
+    ensureExternalAgentToolsActive(state.pi);
+  } catch (error) {
+    console.error("[pi-subagent] Failed to register this main agent on the machine:", error);
+  }
+}
+var wantsName = (state) => state.currentDepth === 0 && !state.disabled && state.sessionActive;
 async function syncMainAgent(state, ctx) {
-  if (state.currentDepth > 0 || state.disabled || !state.sessionActive) return stopMainAgent(state);
-  if (state.mainAgent) return;
-  const pending2 = pendingClaims.get(state);
-  if (pending2) return pending2;
+  if (!wantsName(state)) return stopMainAgent(state);
+  const dir = agentsDirectory(state.settings);
+  if (state.mainAgent?.dir === dir) return;
+  stopMainAgent(state);
   const generation = state.lifecycleGeneration;
-  const run = (async () => {
-    try {
-      const dir = agentsDirectory(state.settings);
-      const record3 = await claim(state, ctx, dir, persistedName(ctx.sessionManager.getEntries?.()));
-      if (generation !== state.lifecycleGeneration || state.disabled) return releaseMainAgent(dir, record3);
-      const timer = setInterval(() => poll(state, generation), INBOX_POLL_MS);
-      timer.unref?.();
-      state.mainAgent = { dir, record: record3, timer };
-      ensureExternalAgentToolsActive(state.pi);
-    } catch (error) {
-      console.error("[pi-subagent] Failed to register this main agent on the machine:", error);
-    } finally {
-      pendingClaims.delete(state);
-    }
-  })();
-  pendingClaims.set(state, run);
-  return run;
+  const pending2 = pendingClaims.get(state);
+  if (pending2?.generation === generation) return pending2.promise;
+  const promise = (pending2?.promise ?? Promise.resolve()).then(() => claim(state, ctx, dir, generation)).finally(() => {
+    if (pendingClaims.get(state)?.promise === promise) pendingClaims.delete(state);
+  });
+  pendingClaims.set(state, { generation, promise });
+  return promise;
 }
 function registerExternalAgents(state) {
   state.pi.on("session_start", async (_event, ctx) => {
     stopMainAgent(state);
     await syncMainAgent(state, ctx);
   });
-  state.pi.on("agent_start", () => setStatus(state, "running"));
+  state.pi.on("agent_start", (_event, ctx) => {
+    if (!state.mainAgent) void syncMainAgent(state, ctx);
+    setStatus(state, "running");
+  });
   state.pi.on("agent_end", () => setStatus(state, "idle"));
   state.pi.on("session_shutdown", () => stopMainAgent(state));
 }
@@ -6836,7 +6871,7 @@ var TaskItem = Type.Object(
 );
 var TaskCwd = Type.String({
   minLength: 1,
-  description: "Optional working directory for this worker, absolute or relative to your own. Defaults to your working directory. Resumes keep the directory the worker started in."
+  description: "Optional working directory for this worker, absolute or relative to your own. Defaults to your working directory. A different directory, even a subdirectory, runs without project trust. Resumes keep the directory the worker started in."
 });
 var SubagentParams = Type.Object(
   {
@@ -10586,6 +10621,7 @@ Available agents: ${formatAgentNames(agents)}`
               isError: true
             };
           }
+          const cwds = tasks.map((task, index) => resolveTaskCwd(ctx.cwd, task.cwd, index));
           for (const [index, task] of tasks.entries()) {
             selectIntelligence(state.intelligencePresets, task.intelligence, state.settings);
             if (!isBranchBudgetAmount(task.max_subagents_allowed)) {
@@ -10593,7 +10629,6 @@ Available agents: ${formatAgentNames(agents)}`
                 `tasks[${index}].max_subagents_allowed is required. Use a non-negative safe integer below Number.MAX_SAFE_INTEGER, excluding the assigned agent. Use 0 for a direct worker.`
               );
             }
-            task.cwd = resolveTaskCwd(ctx.cwd, task.cwd, index);
           }
           if (tasks.length > state.maxTasksPerCall)
             throw new SubagentBudgetError(
@@ -10746,7 +10781,7 @@ Set ${SUBAGENT_CONFIRM_PROJECT_AGENTS_ENV}=false or =session only if this reposi
             names.filter((name) => !!name),
             (jobSignal) => executeParallel(
               state,
-              tasks,
+              tasks.map((task, index) => ({ ...task, cwd: cwds[index] })),
               agents,
               ctx.cwd,
               jobSignal,
@@ -10806,7 +10841,7 @@ ${err.stack}` : "";
 }
 
 // extension/message-tool.ts
-import * as fs29 from "node:fs";
+import * as fs28 from "node:fs";
 import * as path31 from "node:path";
 import { Text as Text2 } from "@earendil-works/pi-tui";
 
@@ -12393,15 +12428,16 @@ function assertChildCanReceiveMessage(state, name) {
 }
 
 // extension/external-message.ts
-import * as fs28 from "node:fs";
 import { setTimeout as delay4 } from "node:timers/promises";
 var PICKUP_WAIT_MS = 3e3;
 function isOwnTreeName(state, name) {
-  if ([...state.activeSubagents.values()].some((item) => item.name === name)) return true;
-  if (schedulerFor(state).snapshot().some((item) => item.name === name))
+  const key = name.toLowerCase();
+  const matches = (candidate) => candidate?.toLowerCase() === key;
+  if ([...state.activeSubagents.values()].some((item) => matches(item.name))) return true;
+  if (schedulerFor(state).snapshot().some((item) => matches(item.name)))
     return true;
   try {
-    return !!state.currentNamesFile && Object.hasOwn(readNamesRegistry(state.currentNamesFile).agents, name);
+    return !!state.currentNamesFile && Object.keys(readNamesRegistry(state.currentNamesFile).agents).some(matches);
   } catch {
     return false;
   }
@@ -12417,13 +12453,15 @@ async function messageExternalAgent(state, name, message, options = {}) {
   const file = postExternalMessage(self.dir, recipient, {
     from: self.record.name,
     fromCwd: self.record.cwd,
-    message,
-    sentAt: Date.now()
+    message
   });
   const how = recipient.status === "running" ? "steered while running" : "woken from idle";
-  const deadline = Date.now() + (options.pickupWaitMs ?? PICKUP_WAIT_MS);
+  const deadline = Date.now() + PICKUP_WAIT_MS;
   while (Date.now() < deadline && !options.signal?.aborted) {
-    if (!fs28.existsSync(file)) return `Message delivered to external agent "${recipient.name}" (${how}).`;
+    const pickup = pickupState(file);
+    if (pickup === "delivered") return `Message delivered to external agent "${recipient.name}" (${how}).`;
+    if (pickup === "rejected")
+      throw new Error(`External agent "${recipient.name}" switched sessions; the message was not delivered.`);
     await delay4(50);
   }
   return `Message queued for external agent "${recipient.name}"; it has not picked it up yet.`;
@@ -12567,7 +12605,7 @@ function registerMessageAgentTool(state) {
         }
         const hasSessionFiles = (dir) => {
           try {
-            return fs29.readdirSync(dir).some((file) => file.endsWith(".jsonl"));
+            return fs28.readdirSync(dir).some((file) => file.endsWith(".jsonl"));
           } catch {
             return false;
           }
@@ -12895,7 +12933,7 @@ function registerDiscoverExternalAgentsTool(state) {
       const self = state.mainAgent;
       if (!self) throw new Error("This agent has no machine-wide name, so it cannot discover external agents.");
       const query = params.query?.trim().toLowerCase();
-      const agents = listMainAgents(self.dir).filter((agent) => !(agent.pid === self.record.pid && agent.sessionId === self.record.sessionId)).filter(
+      const agents = listMainAgents(self.dir).filter((agent) => !isOwnRecord(agent, self.record.sessionId)).filter(
         (agent) => !query || agent.name.toLowerCase().includes(query) || agent.cwd.toLowerCase().includes(query)
       ).map(({ name, cwd, status }) => ({ name, cwd, status }));
       const pageSize = params.page_size ?? 20;
