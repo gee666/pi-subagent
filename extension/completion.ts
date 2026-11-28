@@ -9,7 +9,7 @@ import {
 } from "../types.js";
 import { releaseCompletionDelivery, retainCompletionDelivery } from "./async-jobs.js";
 import { deferDuringReload, scheduleSessionTask } from "./runtime.js";
-import type { ExtensionState } from "./state.js";
+import type { CompletionReplay, ExtensionState } from "./state.js";
 import { readWorkerStops } from "../storage/worker-stops.js";
 
 function explicitlyStopped(state: ExtensionState, result: SingleResult): boolean {
@@ -47,11 +47,16 @@ export function publishCompletion(
   );
   const deliveryId = retainCompletionDelivery(state, generation);
   let delivered = false;
-  const deliver = (interrupted = false) => {
-    if (state.pendingCompletionDeliveries.get(deliveryId) !== generation || (delivered && !interrupted)) return;
+  // "wake" is the normal path. "stopped" records accounting for work the user stopped. "quiet"
+  // re-sends a completion that an aborted run dropped from Pi's queue, without waking the lead.
+  const deliver = (mode: CompletionReplay | "wake" = "wake") => {
+    if (state.pendingCompletionDeliveries.get(deliveryId) !== generation) return;
+    if (mode === "wake" ? delivered : mode === "quiet" && !delivered) return;
     let messageQueued = false;
     try {
-      const silent = interrupted || interruptEpoch !== (state.interruptEpoch ?? 0) || explicitlyStopped(state, result);
+      const silent =
+        mode === "stopped" || interruptEpoch !== (state.interruptEpoch ?? 0) || explicitlyStopped(state, result);
+      const wake = mode === "wake" && !silent;
       state.pi.sendMessage(
         {
           customType: SUBAGENT_COMPLETION_TYPE,
@@ -59,14 +64,14 @@ export function publishCompletion(
           display: !silent,
           details: Object.assign(details, { asyncDeliveryId: deliveryId }, silent ? { silentStopped: true } : {}),
         },
-        silent ? { triggerTurn: false } : { deliverAs: "steer", triggerTurn: true },
+        wake ? { deliverAs: "steer", triggerTurn: true } : { triggerTurn: false },
       );
       delivered = true;
-      messageQueued = !silent;
-      // Interrupted deliveries are durable accounting only, with no continuation to await.
-      if (silent) releaseCompletionDelivery(state, deliveryId, generation);
+      messageQueued = wake;
+      // Only a wake has a continuation to await; the others are appended at once while idle.
+      if (!wake) releaseCompletionDelivery(state, deliveryId, generation);
       // Normal sendMessage returns before queued messages are consumed.
-      // Keep its interrupt callback until message_start releases the delivery.
+      // Keep its replay callback until message_start releases the delivery.
     } catch (error) {
       releaseCompletionDelivery(state, deliveryId, generation);
       console.error("[pi-subagent] Completion delivery failed:", error);
@@ -74,6 +79,6 @@ export function publishCompletion(
       state.onBackgroundChanged?.(messageQueued);
     }
   };
-  (state.pendingCompletionInterrupts ??= new Map()).set(deliveryId, () => deliver(true));
+  (state.pendingCompletionInterrupts ??= new Map()).set(deliveryId, deliver);
   scheduleSessionTask(state, () => deliver(), 0, false, true);
 }

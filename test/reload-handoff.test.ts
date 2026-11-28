@@ -3,8 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { createEventBus, type ExtensionAPI, type SessionEntry } from "@earendil-works/pi-coding-agent";
-import { KEEP_ON_NEXT_ABORT_EVENT } from "../extension/interrupt.js";
+import type { ExtensionAPI, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { publishReloadHandoff } from "../extension/reload-handoff.js";
 import { deferDuringReload } from "../extension/runtime.js";
 import { createExtensionState } from "../extension/state.js";
@@ -55,7 +54,7 @@ function setup() {
   const entries: SessionEntry[] = [];
   const instance = (options: Parameters<typeof createExtensionHarness>[0] = {}) => {
     const host = createExtensionHarness(options);
-    return { host, ctx: host.makeCtx(entries, { cwd: f.project, hasUI: false, isIdle: () => false }) };
+    return { host, ctx: host.makeCtx(entries, { cwd: f.project, hasUI: false }) };
   };
   return {
     f,
@@ -123,7 +122,7 @@ test("the adopting instance owns handed-off workers: stop_subagent, Escape and a
       if (ending === "stop_subagent") {
         const stopped = await second.host.call("stop_subagent", "stop", { name: worker.name }, second.ctx);
         assert.equal(stopped.isError, false);
-      } else if (ending === "escape") await second.host.emit("agent_settled", { aborted: true }, second.ctx);
+      } else if (ending === "escape") second.host.editor.escape();
       else await second.host.emit("session_shutdown", { reason: "quit" }, second.ctx);
       await until(() => !alive(worker.pid), `${ending} did not stop the adopted worker`);
       await delay(50);
@@ -192,18 +191,14 @@ test("an unclaimed hand-off falls back to the old shutdown and drops its buffere
   assert.deepEqual(replayed, []);
 });
 
-test(`${KEEP_ON_NEXT_ABORT_EVENT} keeps workers for exactly the next abort`, async () => {
+test("an aborted lead run leaves workers running", async () => {
   const t = setup();
-  const events = createEventBus();
-  const lead = t.instance({ events });
+  const lead = t.instance();
   try {
     const worker = await t.launch(lead);
-    events.emit(KEEP_ON_NEXT_ABORT_EVENT, {});
     await lead.host.emit("agent_settled", { aborted: true }, lead.ctx);
     await delay(100);
-    assert.ok(alive(worker.pid), "the signalled abort must leave workers running");
-    await lead.host.emit("agent_settled", { aborted: true }, lead.ctx);
-    await until(() => !alive(worker.pid), "the signal must not outlive its abort");
+    assert.ok(alive(worker.pid), "aborting the main agent must leave workers running");
   } finally {
     await lead.host.emit("session_shutdown", { reason: "quit" }, lead.ctx);
     t.f.close();

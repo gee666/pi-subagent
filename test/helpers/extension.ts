@@ -10,75 +10,19 @@ import type {
   ExtensionToolContext,
   ExtensionEvent,
   SessionEntry,
-  SessionMessageEntry,
-  CustomEntry,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import subagentExtension from "../../index.js";
 import { buildSubagentDetails, isSubagentDetails, isResultError, type SubagentDetails } from "../../types.js";
-import { makeResult } from "./results.js";
-import { serializedDetails } from "./json.js";
-
+import { customEntry } from "./entries.js";
+import { editorSlot } from "./editor.js";
 import { hostDouble } from "./host-double.js";
 import { toolContext } from "./tool-context.js";
 export { hostDouble } from "./host-double.js";
+export { customEntry, messageEntry, resumeBranch, resumeTasks } from "./entries.js";
 
 export function model(provider = "anthropic", id = "claude-sonnet-4-6", api = "anthropic-messages"): Model<Api> {
   return createFauxCore({ provider, api, models: [{ id }] }).getModel();
-}
-
-export function messageEntry(message: SessionMessageEntry["message"], id: string): SessionMessageEntry {
-  return { type: "message", id, parentId: null, timestamp: new Date().toISOString(), message };
-}
-
-export function customEntry(customType: string, data: unknown): CustomEntry {
-  return {
-    type: "custom",
-    id: `custom-${customType}`,
-    parentId: null,
-    timestamp: new Date().toISOString(),
-    customType,
-    data,
-  };
-}
-
-export const resumeTasks = [
-  { agent: "worker", task: "do work" },
-  { agent: "reviewer", task: "review work" },
-];
-
-export function resumeBranch(finished = false): SessionEntry[] {
-  const results = resumeTasks.map(({ agent, task }) =>
-    makeResult({
-      agent,
-      task,
-      exitCode: finished ? 0 : 130,
-      stderr: finished ? "" : "aborted",
-      stopReason: finished ? "stop" : "aborted",
-      errorMessage: finished ? undefined : "Subagent was aborted.",
-    }),
-  );
-  return [
-    messageEntry(
-      fauxAssistantMessage(
-        { type: "toolCall", id: "call-1", name: "subagent", arguments: { tasks: resumeTasks } },
-        { stopReason: "toolUse" },
-      ),
-      "assistant-call-1",
-    ),
-    messageEntry(
-      {
-        role: "toolResult",
-        toolName: "subagent",
-        toolCallId: "call-1",
-        content: [{ type: "text", text: finished ? "done" : "aborted" }],
-        details: serializedDetails(buildSubagentDetails("parallel", "spawn", null, results)),
-        isError: !finished,
-        timestamp: Date.now(),
-      },
-      "result-call-1",
-    ),
-  ];
 }
 
 type EventName = ExtensionEvent["type"];
@@ -210,6 +154,7 @@ export function createExtensionHarness(options: { confirmAnswer?: boolean; event
     },
   });
   subagentExtension(pi);
+  const editor = editorSlot();
 
   function makeCtx(entries: SessionEntry[], overrides: Partial<ExtensionContext> = {}): ExtensionToolContext {
     entriesToAppend = entries;
@@ -243,7 +188,7 @@ export function createExtensionHarness(options: { confirmAnswer?: boolean; event
         input: async () => undefined,
         setStatus() {},
         setWidget() {},
-        onTerminalInput: () => () => {},
+        ...editor.ui,
         theme: hostDouble<ExtensionContext["ui"]["theme"]>({ fg: (_color, text) => text }),
       }),
       ...overrides,
@@ -252,6 +197,7 @@ export function createExtensionHarness(options: { confirmAnswer?: boolean; event
 
   return {
     calls,
+    editor,
     tools,
     commands,
     pi,

@@ -200,9 +200,9 @@ describe("startup subagent recovery", () => {
     });
   }
 
-  test("Pi abort cancels startup recovery while a synthetic-model switch is pending", async (t) => {
+  test("idle Escape cancels startup recovery while a synthetic-model switch is pending", async (t) => {
     const harness = createHarness();
-    const ctx = harness.makeCtx(unfinishedBranch(), { abort() {} });
+    const ctx = harness.makeCtx(unfinishedBranch());
     let resumeSwitch!: () => void;
     let reachedSwitch!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -221,7 +221,7 @@ describe("startup subagent recovery", () => {
     };
     const startup = harness.emit("session_start", { reason: "resume" }, ctx);
     await reached;
-    await harness.emit("agent_settled", { aborted: true }, ctx);
+    harness.editor.escape();
     resumeSwitch();
     await startup;
     t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -232,14 +232,14 @@ describe("startup subagent recovery", () => {
     await harness.emit("session_shutdown", { reason: "quit" }, ctx);
   });
 
-  test("Pi abort during the startup confirmation cancels recovery even if the user then accepts", async () => {
+  test("idle Escape during the startup confirmation cancels recovery even if the user then accepts", async () => {
     const harness = createHarness();
-    const ctx = harness.makeCtx(unfinishedBranch(), { abort() {} });
+    const ctx = harness.makeCtx(unfinishedBranch());
     const answers = pendingConfirm(ctx);
     const startup = harness.emit("session_start", { reason: "resume" }, ctx);
     await wait(0);
     assert.equal(answers.length, 1);
-    await harness.emit("agent_settled", { aborted: true }, ctx);
+    harness.editor.escape();
     answers[0](true);
     await startup;
 

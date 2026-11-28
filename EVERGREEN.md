@@ -19,8 +19,10 @@ Session-manager entries/branches persist identities and budgets; `SessionManager
 Children use Pi CLI options and JSONL RPC prompt/steer, settlement, message, tool, and UI-status events.
 Exported package/settings discovery APIs enforce child extension exclusions and project trust.
 `pi-ai` provider helpers support recovery; `pi-tui` supplies widgets, key handling, and transcript overlays.
-`agent_settled.aborted` stops subagent work after a main-agent abort; `registerShortcut("alt+w")`
-provides a main-only abort exception scoped to that run. No raw terminal-input listener is installed.
+Idle Escape stops subagent work through a wrapper around the main editor's `onEscape`, installed with
+`ui.setEditorComponent` and composed with any earlier factory. Pi calls `onEscape` only while the editor
+has focus, so overlays and dialogs keep Escape. `agent_settled.aborted` never stops subagents; it re-records
+completions Pi dropped from its queue. No raw terminal-input listener or shortcut is installed.
 
 ## Internal Pi APIs
 No private Pi imports, private object-field access, or monkey patches in runtime code.
@@ -35,6 +37,7 @@ Main agents register in a machine-wide file directory (`storage/agent-directory.
 
 ## Weak points
 External-agent liveness relies on local PIDs (plus Linux start times) within one OS environment and on heartbeats between WSL and Windows, which meet in the Windows temp dir via `cmd.exe`/`wslpath` interop.
+Idle Escape depends on CustomEditor `onEscape` wiring; an extension that later sets an editor without composing drops it.
 Settlement versus queued steering can cause premature exit, lost completions, or duplicate continuation.
 Broker persistence, process identity, FIFO admission, parking, cancellation, and PID cleanup must agree.
 Saved branch selection, custom-message formats, owner tokens, and budget ledgers govern safe recovery.
@@ -55,9 +58,10 @@ then reopens the lead and asks the same worker to recall a deleted file from its
 Sessions remain enabled; spawned lead Pi stdin is ignored. Auth/models are copied to a disposable agent dir.
 Existing broker/tree tests protect caps and parking; stop/ownership/budget tests protect delegation boundaries.
 Print-lifecycle, steering, recovery, usage, and render tests cover delivery, reconstruction, accounting, and UI.
-Interrupt tests cover real worker cancellation and the run-scoped main-only shortcut. `interrupt-sdk.test.ts`
-drives actual SDK abort/settlement events and a `sendCustomMessage` completion wake without a pending resume.
-Alt+W matching is checked for legacy Meta and Kitty sequences; focused overlay handling remains Pi-owned.
+Interrupt tests cover idle-Escape cancellation of real workers, main-only aborts, and the Escape cases owned
+by bash mode, running commands, and busy sessions. `interrupt-sdk.test.ts` drives actual SDK aborts and checks
+that queued completions survive them once. Focus routing to overlays remains Pi-owned; the editor wiring
+(`onEscape` assigned after the factory, only when unset) is an observed Pi behavior, not a documented API.
 Tested with global Pi 1.6.1 and latest 1.6.1 SDK packages; live interactive terminal behavior is not e2e-covered.
 The real-RPC fixture supplies `session.isIdle`, required by Pi 1.5.1's orderly extension shutdown check.
 Its private `modes/rpc/rpc-mode.js` import is another test-only SDK layout/lifecycle dependency.

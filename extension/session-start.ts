@@ -141,7 +141,7 @@ export function registerSessionLifecycle(state: ExtensionState): void {
     state.pendingResumePlans = [];
     state.pendingInteractiveResumePrompt = null;
     state.modelToRestoreAfterResume = undefined;
-    state.onSessionReadyForInterrupt?.(ctx);
+    state.onSessionReadyForInterrupt?.(ctx, event.reason);
     updateCombinedUsageStatus(state, ctx);
     try {
       // Always repair sessions left on the synthetic resume model, even in

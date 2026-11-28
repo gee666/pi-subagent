@@ -1,6 +1,6 @@
 import { configuredEnv, type SubagentSettings } from "../settings.js";
 import { subagentDisabled } from "../runner/extension-policy.js";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, SessionStartEvent } from "@earendil-works/pi-coding-agent";
 import type { AgentConfig } from "../agents.js";
 import type { SubagentBudget } from "../budget.js";
 import { loadPiSubagentsConfig, type PiSubagentsConfig } from "../config.js";
@@ -27,17 +27,20 @@ export interface ReloadHandoff {
   release: () => void;
 }
 
+export type CompletionReplay = "stopped" | "quiet";
+
 export interface ExtensionState extends DelegationDepthConfig {
   reloadHandoff?: ReloadHandoff;
   backgroundJobs: Map<string, BackgroundJob>;
   onBackgroundChanged?: (messageQueued?: boolean) => void;
   /** Delivery token -> session generation, retained until the completion is consumed. */
   pendingCompletionDeliveries: Map<string, number>;
-  pendingCompletionInterrupts: Map<string, () => void>;
+  /** Replays a retained completion: accounting only for stopped work, or visible without a wake. */
+  pendingCompletionInterrupts: Map<string, (mode: CompletionReplay) => void>;
   interruptEpoch: number;
   /** Recovery-only cancellation; tree browsing must not interrupt live workers. */
   resumeEpoch: number;
-  onSessionReadyForInterrupt?: (ctx: SessionContext) => void;
+  onSessionReadyForInterrupt?: (ctx: SessionContext, reason: SessionStartEvent["reason"]) => void;
   pendingAutomaticResume?: { prompt: string; interruptEpoch: number; resumeEpoch: number };
   pi: ExtensionAPI;
   settings?: SubagentSettings;

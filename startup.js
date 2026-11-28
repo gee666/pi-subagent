@@ -6335,11 +6335,13 @@ ${output || "(no output)"}`;
   );
   const deliveryId = retainCompletionDelivery(state, generation);
   let delivered = false;
-  const deliver = (interrupted = false) => {
-    if (state.pendingCompletionDeliveries.get(deliveryId) !== generation || delivered && !interrupted) return;
+  const deliver = (mode = "wake") => {
+    if (state.pendingCompletionDeliveries.get(deliveryId) !== generation) return;
+    if (mode === "wake" ? delivered : mode === "quiet" && !delivered) return;
     let messageQueued = false;
     try {
-      const silent = interrupted || interruptEpoch !== (state.interruptEpoch ?? 0) || explicitlyStopped(state, result);
+      const silent = mode === "stopped" || interruptEpoch !== (state.interruptEpoch ?? 0) || explicitlyStopped(state, result);
+      const wake = mode === "wake" && !silent;
       state.pi.sendMessage(
         {
           customType: SUBAGENT_COMPLETION_TYPE,
@@ -6347,11 +6349,11 @@ ${output || "(no output)"}`;
           display: !silent,
           details: Object.assign(details, { asyncDeliveryId: deliveryId }, silent ? { silentStopped: true } : {})
         },
-        silent ? { triggerTurn: false } : { deliverAs: "steer", triggerTurn: true }
+        wake ? { deliverAs: "steer", triggerTurn: true } : { triggerTurn: false }
       );
       delivered = true;
-      messageQueued = !silent;
-      if (silent) releaseCompletionDelivery(state, deliveryId, generation);
+      messageQueued = wake;
+      if (!wake) releaseCompletionDelivery(state, deliveryId, generation);
     } catch (error) {
       releaseCompletionDelivery(state, deliveryId, generation);
       console.error("[pi-subagent] Completion delivery failed:", error);
@@ -6359,7 +6361,7 @@ ${output || "(no output)"}`;
       state.onBackgroundChanged?.(messageQueued);
     }
   };
-  (state.pendingCompletionInterrupts ??= /* @__PURE__ */ new Map()).set(deliveryId, () => deliver(true));
+  (state.pendingCompletionInterrupts ??= /* @__PURE__ */ new Map()).set(deliveryId, deliver);
   scheduleSessionTask(state, () => deliver(), 0, false, true);
 }
 
@@ -6534,9 +6536,17 @@ function registerAsyncDeliveryEvents(state) {
     }
   });
   state.pi.on("context", (event) => {
-    const messages = event.messages.filter(
-      (message) => !(message.role === "custom" && message.customType === SUBAGENT_COMPLETION_TYPE && message.details && typeof message.details === "object" && "silentStopped" in message.details && message.details.silentStopped === true)
-    );
+    const seen = /* @__PURE__ */ new Set();
+    const messages = event.messages.filter((message) => {
+      if (message.role !== "custom" || message.customType !== SUBAGENT_COMPLETION_TYPE) return true;
+      const details = message.details;
+      if (!details || typeof details !== "object") return true;
+      if ("silentStopped" in details && details.silentStopped === true) return false;
+      if (!("asyncDeliveryId" in details) || typeof details.asyncDeliveryId !== "string") return true;
+      if (seen.has(details.asyncDeliveryId)) return false;
+      seen.add(details.asyncDeliveryId);
+      return true;
+    });
     if (messages.length !== event.messages.length) return { messages };
   });
   state.pi.on("message_start", (event) => {
@@ -13404,84 +13414,74 @@ function registerSessionEvents(state) {
   });
 }
 
-// extension/interrupt.ts
-var KEEP_ON_NEXT_ABORT_EVENT = "pi-subagent:keep-on-next-abort";
-function registerSubagentInterrupt(state) {
-  let keepSubagents = false;
-  let startingResume;
-  const resumeCanceled = (pending2) => pending2.interruptEpoch !== (state.interruptEpoch ?? 0) || pending2.resumeEpoch !== (state.resumeEpoch ?? 0);
-  state.onSessionReadyForInterrupt = () => {
-    keepSubagents = false;
-    startingResume = void 0;
-  };
-  state.pi.registerShortcut("alt+w", {
-    description: "Interrupt only the main agent, leaving subagents running",
-    handler: (ctx) => {
-      if (ctx.isIdle()) return;
-      keepSubagents = true;
-      ctx.abort();
+// extension/escape-hook.ts
+import { CustomEditor } from "@earendil-works/pi-coding-agent";
+function installEditorEscapeHook(ctx, reason, beforeEscape) {
+  const previous = ctx.ui.getEditorComponent();
+  ctx.ui.setEditorComponent((tui, theme, keybindings) => {
+    const editor = previous?.(tui, theme, keybindings) ?? new CustomEditor(tui, theme, keybindings, { embedWorkingStatus: true });
+    if (!previous && reason === "reload") {
+      for (const entry of ctx.sessionManager.getBranch()) {
+        if (entry.type !== "message" || entry.message.role !== "user") continue;
+        const content = entry.message.content;
+        const text = typeof content === "string" ? content : content.map((block) => block.type === "text" ? block.text : "").join("");
+        if (text) editor.addToHistory?.(text);
+      }
     }
-  });
-  state.pi.events.on(KEEP_ON_NEXT_ABORT_EVENT, () => {
-    if (state.latestSessionCtx?.isIdle() === true) return;
-    keepSubagents = true;
-  });
-  state.pi.on("agent_settled", (event, ctx) => {
-    const keep = keepSubagents;
-    keepSubagents = false;
-    if (!event.aborted || keep || !state.sessionActive || state.currentDepth !== 0) return;
-    const generation = state.lifecycleGeneration;
-    state.interruptEpoch = (state.interruptEpoch ?? 0) + 1;
-    const context = state.latestSessionCtx ?? ctx;
-    const scheduler = cachedSchedulerFor(state);
-    const deliveries = [...state.pendingCompletionDeliveries.keys()];
-    const names = /* @__PURE__ */ new Set();
-    let hasWork = !!(state.backgroundJobs.size || state.activeSubagents.size || deliveries.length || state.pendingResumePlans.length || state.pendingInteractiveResumePrompt || state.pendingAutomaticResume);
-    const errors = [];
-    const attempt = (operation) => {
+    let handler = Reflect.get(editor, "onEscape");
+    const wrapped = () => {
       try {
-        operation();
-      } catch (error) {
-        errors.push(error instanceof Error ? error.message : String(error));
+        beforeEscape();
+      } finally {
+        if (typeof handler === "function") Reflect.apply(handler, editor, []);
       }
     };
-    for (const entry of scheduler?.snapshot() ?? []) names.add(entry.name);
-    for (const worker of state.activeSubagents.values()) if (worker.name) names.add(worker.name);
-    for (const job of state.backgroundJobs.values()) for (const name of job.names) names.add(name);
-    for (const plan of state.pendingResumePlans)
-      for (const result of plan.details?.results ?? []) if (result.name) names.add(result.name);
-    attempt(() => {
-      for (const entry of scheduler?.treeStore?.snapshot() ?? []) {
-        if (["queued", "running", "parking", "suspended", "waking", "stopping"].includes(entry.status))
-          names.add(entry.name);
+    Object.defineProperty(editor, "onEscape", {
+      configurable: true,
+      get: () => typeof handler === "function" ? wrapped : void 0,
+      set: (next) => {
+        handler = next;
       }
     });
-    hasWork ||= names.size > 0;
-    if (!hasWork && !errors.length) return;
-    try {
-      state.pendingInteractiveResumePrompt = null;
-      state.pendingResumePlans = [];
-      clearSyntheticResumeState(state);
-      attempt(() => {
-        if (!names.size) return;
-        const stopped = stopBranches(state, [...names]);
-        errors.push(...stopped.statuses.flatMap((status) => status.error ? [status.error] : []));
-        persistWorkerStops(state.currentNamesFile, stopped.stoppedNames);
-      });
-      if (errors.length) {
-        for (const worker of state.activeSubagents.values()) attempt(() => worker.handle.kill?.());
-        for (const job of state.backgroundJobs.values()) attempt(() => job.controller.abort());
-      } else {
-        for (const worker of state.activeSubagents.values()) if (!worker.name) attempt(() => worker.handle.kill?.());
+    return editor;
+  });
+}
+
+// extension/interrupt.ts
+var LIVE_TREE_STATUSES = /* @__PURE__ */ new Set(["queued", "running", "parking", "suspended", "waking", "stopping"]);
+function registerSubagentInterrupt(state) {
+  let startingResume;
+  let userBash;
+  const resumeCanceled = (pending2) => pending2.interruptEpoch !== (state.interruptEpoch ?? 0) || pending2.resumeEpoch !== (state.resumeEpoch ?? 0);
+  const escapeBelongsToBash = (ctx) => {
+    if (ctx.ui.getEditorText().trimStart().startsWith("!")) return true;
+    if (!userBash) return false;
+    const entries = ctx.sessionManager.getEntries();
+    for (let index = entries.length - 1; index >= 0; index--) {
+      const entry = entries[index];
+      if (Date.parse(entry.timestamp) < userBash.startedAt) break;
+      if (entry.type === "message" && entry.message.role === "bashExecution" && entry.message.command === userBash.command) {
+        userBash = void 0;
+        return false;
       }
-    } finally {
-      for (const id of deliveries) {
-        attempt(() => state.pendingCompletionInterrupts?.get(id)?.());
-        releaseCompletionDelivery(state, id, generation);
-      }
-      void restoreModelAfterResumeFailure(state, context);
-      if (errors.length) context.ui.notify(`Failed to stop some subagent work: ${errors.join("; ")}`, "error");
     }
+    return true;
+  };
+  state.onSessionReadyForInterrupt = (ctx, reason) => {
+    startingResume = void 0;
+    userBash = void 0;
+    if (ctx.mode !== "tui" || state.currentDepth !== 0) return;
+    installEditorEscapeHook(ctx, reason, () => {
+      if (!state.sessionActive || !ctx.isIdle() || escapeBelongsToBash(ctx)) return;
+      stopAllSubagentWork(state, ctx);
+    });
+  };
+  state.pi.on("user_bash", (event) => {
+    userBash = { command: event.command, startedAt: Date.now() };
+  });
+  state.pi.on("agent_settled", (event) => {
+    if (!event.aborted || !state.sessionActive) return;
+    for (const replay of [...state.pendingCompletionInterrupts.values()]) replay("quiet");
   });
   state.pi.on("input", (event) => {
     const pending2 = state.pendingAutomaticResume;
@@ -13501,10 +13501,62 @@ function registerSubagentInterrupt(state) {
     if (pending2 && resumeCanceled(pending2)) ctx.abort();
   });
   state.pi.on("session_shutdown", () => {
-    keepSubagents = false;
     startingResume = void 0;
+    userBash = void 0;
     state.pendingAutomaticResume = void 0;
   });
+}
+function stopAllSubagentWork(state, ctx) {
+  const generation = state.lifecycleGeneration;
+  state.interruptEpoch = (state.interruptEpoch ?? 0) + 1;
+  const scheduler = cachedSchedulerFor(state);
+  const deliveries = [...state.pendingCompletionDeliveries.keys()];
+  const names = /* @__PURE__ */ new Set();
+  let hasWork = !!(state.backgroundJobs.size || state.activeSubagents.size || deliveries.length || state.pendingResumePlans.length || state.pendingInteractiveResumePrompt || state.pendingAutomaticResume);
+  const errors = [];
+  const attempt = (operation) => {
+    try {
+      operation();
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : String(error));
+    }
+  };
+  for (const entry of scheduler?.snapshot() ?? []) names.add(entry.name);
+  for (const worker of state.activeSubagents.values()) if (worker.name) names.add(worker.name);
+  for (const job of state.backgroundJobs.values()) for (const name of job.names) names.add(name);
+  for (const plan of state.pendingResumePlans)
+    for (const result of plan.details?.results ?? []) if (result.name) names.add(result.name);
+  attempt(() => {
+    for (const entry of scheduler?.treeStore?.snapshot() ?? [])
+      if (LIVE_TREE_STATUSES.has(entry.status)) names.add(entry.name);
+  });
+  hasWork ||= names.size > 0;
+  if (!hasWork && !errors.length) return;
+  try {
+    state.pendingInteractiveResumePrompt = null;
+    state.pendingResumePlans = [];
+    clearSyntheticResumeState(state);
+    attempt(() => {
+      if (!names.size) return;
+      const stopped = stopBranches(state, [...names]);
+      errors.push(...stopped.statuses.flatMap((status) => status.error ? [status.error] : []));
+      persistWorkerStops(state.currentNamesFile, stopped.stoppedNames);
+    });
+    if (errors.length) {
+      for (const worker of state.activeSubagents.values()) attempt(() => worker.handle.kill?.());
+      for (const job of state.backgroundJobs.values()) attempt(() => job.controller.abort());
+    } else {
+      for (const worker of state.activeSubagents.values()) if (!worker.name) attempt(() => worker.handle.kill?.());
+    }
+  } finally {
+    for (const id of deliveries) {
+      attempt(() => state.pendingCompletionInterrupts?.get(id)?.("stopped"));
+      releaseCompletionDelivery(state, id, generation);
+    }
+    void restoreModelAfterResumeFailure(state, ctx);
+    if (errors.length) ctx.ui.notify(`Failed to stop some subagent work: ${errors.join("; ")}`, "error");
+    else if (names.size) ctx.ui.notify(`Stopped ${names.size} subagent${names.size === 1 ? "" : "s"}.`, "info");
+  }
 }
 
 // extension/activity-widget.ts
@@ -14203,7 +14255,7 @@ function registerSessionLifecycle(state) {
     state.pendingResumePlans = [];
     state.pendingInteractiveResumePrompt = null;
     state.modelToRestoreAfterResume = void 0;
-    state.onSessionReadyForInterrupt?.(ctx);
+    state.onSessionReadyForInterrupt?.(ctx, event.reason);
     updateCombinedUsageStatus(state, ctx);
     try {
       const restorableModel = getRestorableModel(ctx, state.settings);

@@ -96,17 +96,18 @@ export function registerAsyncDeliveryEvents(state: ExtensionState): void {
     // Pi drains messages queued by sendMessage before settling, without an extra synthetic prompt.
   });
   state.pi.on("context", (event) => {
-    const messages = event.messages.filter(
-      (message) =>
-        !(
-          message.role === "custom" &&
-          message.customType === SUBAGENT_COMPLETION_TYPE &&
-          message.details &&
-          typeof message.details === "object" &&
-          "silentStopped" in message.details &&
-          message.details.silentStopped === true
-        ),
-    );
+    // A completion replayed after an abort that left Pi's queue intact is consumed twice; keep the first.
+    const seen = new Set<string>();
+    const messages = event.messages.filter((message) => {
+      if (message.role !== "custom" || message.customType !== SUBAGENT_COMPLETION_TYPE) return true;
+      const details: unknown = message.details;
+      if (!details || typeof details !== "object") return true;
+      if ("silentStopped" in details && details.silentStopped === true) return false;
+      if (!("asyncDeliveryId" in details) || typeof details.asyncDeliveryId !== "string") return true;
+      if (seen.has(details.asyncDeliveryId)) return false;
+      seen.add(details.asyncDeliveryId);
+      return true;
+    });
     if (messages.length !== event.messages.length) return { messages };
   });
   state.pi.on("message_start", (event) => {

@@ -125,18 +125,16 @@ Do not use Bash `sleep` or polling loops to wait for workers. Continue useful wo
 
 ### Interrupting work
 
-When Pi aborts the main agent, pi-subagent also stops running, queued, and parked subagent work, including detached descendants. This follows Pi's abort signal, not raw Escape keys. Escape handled by a focused overlay or dialog therefore stops no agents. Idle Escape retains Pi's normal behavior.
+Escape works in two steps. While the main agent is running, Escape aborts only the main agent, as in plain Pi, and subagents keep running. Completions that were queued for the aborted run still appear in the transcript, but they do not start another run. Later completions wake the lead as usual.
 
-Press **Alt+W** to abort only the main agent and keep subagents running. This exception ends when that run settles; a later normal abort stops subagents again. Your terminal must send Alt/Option+W as a Meta key sequence, such as `ESC w`, or use the Kitty keyboard protocol. Kitty is not required for this binding. Pi 1.4.0 does not match modified Escape shortcuts, so Shift+Escape and Alt+Escape cannot be used for this action.
+Press Escape again once the main agent is idle to stop all running, queued, and parked subagent work, including detached descendants. It also cancels a pending recovery. A notice reports how many subagents stopped. Escape that Pi gives to something else stops nothing:
 
-Other extensions can request the same exception through Pi's shared event bus. Emit `pi-subagent:keep-on-next-abort` right before aborting an active run; the payload is ignored:
+- overlays and dialogs, such as `/subagent:expand` or a watcher, which close on Escape
+- the autocomplete menu
+- a running `!` command, which Escape cancels, and bash mode, which Escape leaves
+- compaction, branch summaries, and retries, which Escape aborts
 
-```ts
-pi.events.emit("pi-subagent:keep-on-next-abort", {});
-ctx.abort();
-```
-
-The signal covers only the next aborted settlement and is ignored while the session is idle.
+pi-subagent hooks the main editor's interrupt handler, so it follows your `app.interrupt` binding and Pi's focus rules. It wraps editors installed by other extensions instead of replacing them. With Pi's default double-Escape action, the first Escape of an idle double press already stops subagents before `/tree` opens.
 
 ### Recovering interrupted workers
 
