@@ -47,7 +47,7 @@ export function rpc(f: ReturnType<typeof fixture>, args: string[], expectProvide
   const cli = fileURLToPath(new URL("../../node_modules/@earendil-works/pi-coding-agent/dist/cli.js", import.meta.url));
   const result = spawnSync(process.execPath, [cli, "--mode", "rpc", "--no-session", "--offline", ...args], {
     cwd: f.cwd,
-    env: { ...process.env, PI_CODING_AGENT_DIR: f.agentDir, PI_OFFLINE: "1", PI_TELEMETRY: "0" },
+    env: { ...process.env, PI_CODING_AGENT_DIR: f.agentDir, PI_OFFLINE: "1" },
     input: '{"id":"commands","type":"get_commands"}\n{"id":"models","type":"get_available_models"}\n',
     encoding: "utf8",
     timeout: 20000,

@@ -54,7 +54,7 @@ test("inherited resource paths are pinned even when missing; names and remote re
   }
 });
 
-test("fake named resume forwards startup resources rather than saved-project shadows in both CLI value forms", () => {
+test("fake named resume keeps the startup profile and explicit resources across cwd changes", () => {
   fs.mkdirSync("tmp", { recursive: true });
   const root = fs.mkdtempSync(path.resolve("tmp/resource-resume-"));
   try {
@@ -62,7 +62,7 @@ test("fake named resume forwards startup resources rather than saved-project sha
     const caller = path.join(root, "parent-current");
     const saved = path.join(root, "saved-project");
     const sessionDir = path.join(root, "sessions");
-    const agentDir = path.join(root, "agent");
+    const agentDir = path.join(startup, "agent");
     for (const dir of [startup, caller, saved, sessionDir, agentDir]) fs.mkdirSync(dir);
     for (const dir of [startup, caller, saved]) {
       for (const resource of ["custom.md", "custom.json"]) fs.writeFileSync(path.join(dir, resource), dir);
@@ -81,7 +81,9 @@ test("fake named resume forwards startup resources rather than saved-project sha
       `
       import { writeFileSync } from 'node:fs';
       process.stdin.once('data', () => {
-        writeFileSync(${JSON.stringify(report)}, JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(2) }));
+        writeFileSync(${JSON.stringify(report)}, JSON.stringify({
+          cwd: process.cwd(), args: process.argv.slice(2), agentDir: process.env.PI_CODING_AGENT_DIR,
+        }));
         console.log(JSON.stringify({ type: 'message_end', message: { role: 'assistant',
           content: [{ type: 'text', text: 'fake continuation' }], stopReason: 'stop' } }));
         console.log(JSON.stringify({ type: 'agent_settled' }));
@@ -89,6 +91,9 @@ test("fake named resume forwards startup resources rather than saved-project sha
     `,
     );
     const inherited = [
+      // Pi sets the absolute env value but leaves the original process.argv intact.
+      "--agent-dir",
+      "./agent",
       "--skill",
       "./custom.md",
       "--skill=./missing.md",
@@ -133,6 +138,7 @@ test("fake named resume forwards startup resources rather than saved-project sha
       execFileSync(process.execPath, ["--import", "tsx/esm", "--input-type=module", "-e", code], {
         cwd: process.cwd(),
         env,
+        stdio: ["ignore", "pipe", "pipe"],
         encoding: "utf8",
         timeout: 15000,
       }),
@@ -140,6 +146,8 @@ test("fake named resume forwards startup resources rather than saved-project sha
     assert.equal(result.exitCode, 0, result.error);
     const captured = JSON.parse(fs.readFileSync(report, "utf8"));
     assert.equal(captured.cwd, saved);
+    assert.equal(captured.agentDir, agentDir);
+    assert.deepEqual(values(captured.args, "--agent-dir"), []);
     assert.deepEqual(values(captured.args, "--skill"), [
       path.join(startup, "custom.md"),
       path.join(startup, "missing.md"),

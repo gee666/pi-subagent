@@ -280,4 +280,6 @@ Never forwarded:
 
 `--mode`, `-p`, `--print`, `--session`, `--no-session`, `--continue`, `--resume`, `--append-system-prompt`, `--offline`, `--extension`, `-e`, `--no-extensions`, `-ne`, `--subagent-max-depth`, `--subagent-prevent-cycles`, `--export`, `--list-models`, `--help`, `--version`.
 
+Pi's `--agent-dir` is not forwarded: workers inherit the resolved profile through `PI_CODING_AGENT_DIR`, so a relative profile path is not resolved again in the worker's project.
+
 Resume settings and internal storage variables are listed in [sessions and budgets](sessions.md).

@@ -100,3 +100,6 @@ History anchors: async messaging (`5b22e77`), tree scheduling (`69a47f6`), custo
 print keepalive (`dcd786e`), and input interrupt guards (`7598587`).
 
 Pi 1.7.0: tested with latest 1.7.0 SDK packages, including main-agent naming, external messaging and task cwd.
+Workers inherit the resolved `PI_CODING_AGENT_DIR` rather than forwarding raw `--agent-dir` across cwd changes.
+OSC 7577 command reporting and token removal are Pi-owned; workers resume directly through RPC.
+Pi's invalid `models.json` warnings arrive on stderr, which the worker runner already captures.

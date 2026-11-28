@@ -46,7 +46,6 @@ export function packedFixture() {
       PI_CODING_AGENT_DIR: path.join(root, "agent"),
       JITI_CACHE_DIR: path.join(root, "jiti"),
       PI_OFFLINE: "1",
-      PI_TELEMETRY: "0",
     };
     mkdirSync(env.PI_CODING_AGENT_DIR, { recursive: true });
     return {

@@ -69,8 +69,13 @@ function parseInheritedCliArgs(argv: string[], startupCwd = process.cwd()): Inhe
     };
 
     // ── BLOCKED: value flags ─────────────────────────────────────────────────
-    // Extension manages these; consume flag + value, never proxy.
-    if (["--mode", "--session", "--append-system-prompt", "--export", "--subagent-max-depth"].includes(flagName)) {
+    // Pi already puts the resolved --agent-dir in PI_CODING_AGENT_DIR.
+    // Forwarding the raw flag would resolve relative paths again in the worker's cwd.
+    if (
+      ["--mode", "--session", "--agent-dir", "--append-system-prompt", "--export", "--subagent-max-depth"].includes(
+        flagName,
+      )
+    ) {
       const [, skip] = getVal();
       i += skip;
       continue;

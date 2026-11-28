@@ -7207,7 +7207,9 @@ function parseInheritedCliArgs(argv, startupCwd = process.cwd()) {
       if (nextIsValue) return [nextToken, 2];
       return [void 0, 1];
     };
-    if (["--mode", "--session", "--append-system-prompt", "--export", "--subagent-max-depth"].includes(flagName)) {
+    if (["--mode", "--session", "--agent-dir", "--append-system-prompt", "--export", "--subagent-max-depth"].includes(
+      flagName
+    )) {
       const [, skip] = getVal();
       i += skip;
       continue;
