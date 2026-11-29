@@ -145,7 +145,10 @@ describe("budget tool integration", () => {
     await withSetup(async (dir) => {
       const root = await harness(dir, "root");
       const description = root.tool("message_agent").description;
-      assert.match(description, /saved context\. Subagents launched with an intelligence preset follow its current settings/);
+      assert.match(
+        description,
+        /saved context\. Subagents launched with an intelligence preset follow its current settings/,
+      );
       for (const text of [description, await root.prompt()]) {
         assert.doesNotMatch(
           text,
