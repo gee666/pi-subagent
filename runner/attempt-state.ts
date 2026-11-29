@@ -12,6 +12,8 @@ export interface AttemptState {
   activeToolCallIds: Set<string>;
   /** Each completion removes itself and clears its acknowledgment timer. */
   pendingSteeringRequests?: Map<string, (accepted: boolean) => void>;
+  /** Non-prompt commands, such as a model switch, completed by Pi's response of the same type. */
+  pendingRpcCommands?: Map<string, { type: string; complete: (accepted: boolean) => void }>;
   /** A settlement seen before steering preflight has answered. */
   pendingAgentSettled?: boolean;
   stopping?: boolean;

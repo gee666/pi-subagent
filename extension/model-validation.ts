@@ -76,7 +76,7 @@ export function findModelProblem(
 }
 
 export function describeModelProblem(problem: ModelProblem): string {
-  const hint = problem.suggestion ? ` Did you mean "${problem.suggestion}"?` : "";
+  const hint = problem.suggestion ? ` The closest match is "${problem.suggestion}".` : "";
   return `${problem.unknownProvider ? "unknown provider in" : "unknown model"} ${problem.model}.${hint}`;
 }
 
@@ -87,24 +87,25 @@ interface LaunchModel {
 }
 
 /** Reject the whole call before names or slots are reserved, pointing at the file to fix. */
-export function assertLaunchModels(registry: Registry, launches: LaunchModel[], presetsFile: string | undefined): void {
-  const problems = new Map<string, string>();
+export function assertLaunchModels(
+  registry: Registry,
+  launches: LaunchModel[],
+  presetsFile: string | undefined,
+  retry = "Relaunch after the fix.",
+): void {
+  const problems = new Set<string>();
   for (const { model, preset, agent } of launches) {
     const problem = findModelProblem(registry, model);
     if (!problem) continue;
     const field = problem.unknownProvider ? "provider" : "model";
-    const where = preset
-      ? `Intelligence preset "${preset}" uses an ${describeModelProblem(problem)} Fix its "${field}" under "subagents-models" in ${presetsFile ?? "your pi-subagent.json"}.`
-      : agent?.filePath && agent.model && model.model === agent.model
-        ? `Agent "${agent.name}" uses an ${describeModelProblem(problem)} Fix "model" in ${agent.filePath}.`
-        : `The subagent model is an ${describeModelProblem(problem)} Check ${SUBAGENT_FALLBACK_MODEL_ENV} or the --model flag.`;
-    problems.set(where, where);
+    const what = describeModelProblem(problem);
+    problems.add(
+      preset
+        ? `Intelligence preset "${preset}" uses an ${what} Fix the "${field}" under "subagents-models" in ${presetsFile ?? "your pi-subagent.json"}.`
+        : agent?.filePath && agent.model && model.model === agent.model
+          ? `Agent "${agent.name}" uses an ${what} Fix the "model" in ${agent.filePath}.`
+          : `The subagent model is an ${what} Check ${SUBAGENT_FALLBACK_MODEL_ENV} or the --model flag.`,
+    );
   }
-  if (!problems.size) return;
-  throw new SubagentModelError(
-    [
-      ...problems.values(),
-      "Nothing was launched and no slots were reserved. Settings are re-read on every launch, so launch again after the fix.",
-    ].join("\n"),
-  );
+  if (problems.size) throw new SubagentModelError(`${[...problems].join("\n")} ${retry}`);
 }

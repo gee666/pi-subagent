@@ -37,7 +37,7 @@ Main agents register in a machine-wide file directory (`storage/agent-directory.
 
 ## Weak points
 External-agent liveness relies on local PIDs (plus Linux start times) within one OS environment and on heartbeats between WSL and Windows, which meet in the Windows temp dir via `cmd.exe`/`wslpath` interop.
-Launch validation uses `modelRegistry.find`/`getAll`; Pi starts a known provider with an unknown model id, so this check is what stops such workers.
+Launch validation uses `modelRegistry.find`/`getAll`, and preset changes reach live workers through RPC `set_model`/`set_thinking_level`; Pi starts a known provider with an unknown model id, so this check is what stops such workers.
 Idle Escape depends on CustomEditor `onEscape` wiring; an extension that later sets an editor without composing drops it.
 Settlement versus queued steering can cause premature exit, lost completions, or duplicate continuation.
 Broker persistence, process identity, FIFO admission, parking, cancellation, and PID cleanup must agree.

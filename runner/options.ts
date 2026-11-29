@@ -17,6 +17,14 @@ export interface RunningSubagentHandle {
   isIdle?(): boolean;
   /** True acknowledges RPC acceptance, not just a stdin write. False means acceptance was not confirmed. */
   steer(message: string): boolean | void | Promise<boolean>;
+  /** Switch the live worker's model, then its thinking level. True when Pi accepted both. */
+  setModel?(settings: ModelSwitch): Promise<boolean>;
+}
+
+export interface ModelSwitch {
+  provider: string;
+  modelId: string;
+  thinking?: string;
 }
 
 export type RunningSubagentStartedCallback = (handle: RunningSubagentHandle) => void;

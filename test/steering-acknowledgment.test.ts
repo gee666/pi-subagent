@@ -1,54 +1,9 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { runAttempt } from "../runner/attempt.js";
-import type { AttemptState } from "../runner/attempt-state.js";
 import type { RunAgentOptions, RunningSubagentHandle } from "../runner/options.js";
-import { createProtocolHandler, createSteeringHandle } from "../runner/protocol.js";
+import { protocol } from "./helpers/steering-protocol.js";
 import { makeRunningResult } from "./helpers/results.js";
-
-function protocol(t: TestContext, timeoutMs = 1000, writeSucceeds = true) {
-  const state: AttemptState = {
-    resolved: false,
-    receivedFirstEvent: true,
-    agentSettled: false,
-    startupTimedOut: false,
-    wasAborted: false,
-    activeToolCallIds: new Set(),
-  };
-  const result = makeRunningResult();
-  const sent: Record<string, unknown>[] = [];
-  let stopped = 0;
-  const line = createProtocolHandler({
-    state,
-    result,
-    promptRequestId: "initial",
-    emitUpdate() {},
-    stopChild() {},
-    doResolve() {},
-    forceStopAndSettle() {
-      stopped++;
-    },
-  });
-  const event = (value: Record<string, unknown>) => line(JSON.stringify(value));
-  const handle = createSteeringHandle({
-    state,
-    result,
-    promptRequestId: "initial",
-    timeoutMs,
-    settleDeferred: () => event({ type: "agent_settled" }),
-    sendRpc(command) {
-      sent.push(command);
-      return writeSucceeds;
-    },
-  });
-  t.after(() => {
-    state.stopping = true;
-    for (const complete of state.pendingSteeringRequests!.values()) complete(false);
-  });
-  const response = (id: unknown, success: boolean, command = "prompt") =>
-    event({ type: "response", id, command, success, error: "Cannot submit a prompt while compaction is in progress." });
-  return { state, result, sent, event, handle, response, stopped: () => stopped };
-}
 
 test("steering waits for its matching prompt response, including out-of-order rejections", async (t) => {
   const p = protocol(t);

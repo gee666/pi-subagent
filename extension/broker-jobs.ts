@@ -1,6 +1,7 @@
 import { BROKER_DIR_ENV, BROKER_SECRET_ENV, type BrokerEndpoint, type BrokerJobSpec } from "../broker/contracts.js";
 import { ackBrokerJob, listBrokerJobs, watchBrokerJob } from "../broker/files.js";
-import { steerBrokerJob } from "../broker/commands.js";
+import { setBrokerJobModel, steerBrokerJob } from "../broker/commands.js";
+import type { ModelSwitch } from "../runner/options.js";
 import { WORKER_TOKEN_ENV } from "../runner/tree-admission.js";
 import { branchEntries } from "../resume.js";
 import { sessionEntryMessage } from "../storage/session-entries.js";
@@ -47,7 +48,10 @@ export async function watchOwnedBrokerJob(
   }
 }
 export function brokerProxyHandle(endpoint: BrokerEndpoint, spec: BrokerJobSpec) {
-  return { steer: (message: string) => steerBrokerJob(endpoint, spec.ownerToken, spec.token, message) };
+  return {
+    steer: (message: string) => steerBrokerJob(endpoint, spec.ownerToken, spec.token, message),
+    setModel: (settings: ModelSwitch) => setBrokerJobModel(endpoint, spec.ownerToken, spec.token, settings),
+  };
 }
 function consumedIds(ctx: SessionContext): Set<string> {
   const consumed = new Set<string>();

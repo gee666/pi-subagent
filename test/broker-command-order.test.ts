@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { createHmac } from "node:crypto";
 import { setImmediate as tick } from "node:timers/promises";
 import { test } from "node:test";
-import { processBrokerCommands, sendBrokerLead, steerBrokerJob } from "../broker/commands.js";
+import { processBrokerCommands, sendBrokerLead, setBrokerJobModel, steerBrokerJob } from "../broker/commands.js";
 import { writeExclusive } from "../broker/files.js";
 import type { RunningSubagentHandle } from "../runner/options.js";
 import { createTreeConcurrencyStore } from "../storage/tree-concurrency.js";
@@ -273,6 +273,39 @@ test("stopping a queued target drops all its messages", async () => {
     f.poll();
     await tick();
     assert.deepEqual(f.ids().map(f.result), [{ accepted: false }, { accepted: false }]);
+  } finally {
+    f.close();
+  }
+});
+
+test("a model switch is applied before a later message, and malformed switches are refused", async () => {
+  const f = fixture();
+  try {
+    const settings = { provider: "anthropic", modelId: "claude-sonnet-5-5", thinking: "low" };
+    assert.equal(await setBrokerJobModel(f.endpoint, f.owner, f.target, settings), true, "durable while queued");
+    assert.equal(await steerBrokerJob(f.endpoint, f.owner, f.target, "continue"), true);
+    const calls: unknown[] = [];
+    f.handles.set(f.target, {
+      steer: (message) => {
+        calls.push(message);
+        return true;
+      },
+      setModel: async (value) => {
+        calls.push(value);
+        return true;
+      },
+    });
+    assert.equal(f.store.claim(f.target), "running");
+    for (let poll = 0; poll < 3; poll++) {
+      f.poll();
+      await tick();
+    }
+    assert.deepEqual(calls, [settings, "continue"]);
+    f.command("f".repeat(64), { ordered: false, kind: "model", settings: { provider: "anthropic" } });
+    f.poll();
+    await tick();
+    assert.deepEqual(f.result("f".repeat(64)), { accepted: false });
+    assert.equal(calls.length, 2);
   } finally {
     f.close();
   }

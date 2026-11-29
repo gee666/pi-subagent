@@ -35,7 +35,7 @@ test("unknown models of known providers are found, with the closest spelling", (
   });
   assert.equal(
     describeModelProblem(typo),
-    'unknown model anthropic/claude-sonet-5-5. Did you mean "claude-sonnet-5-5"?',
+    'unknown model anthropic/claude-sonet-5-5. The closest match is "claude-sonnet-5-5".',
   );
   assert.deepEqual(findModelProblem(models, { model: "anthropic/claude-sonet-5-5" }), typo, "saved provider/id form");
   assert.deepEqual(findModelProblem(models, { provider: "antropic", model: "claude-opus-5-5" }), {
@@ -126,9 +126,8 @@ test("launch rejects a misspelled preset model with the file to fix, and re-read
     assert.equal(rejected.isError, true);
     assert.equal(
       text(rejected),
-      `Intelligence preset "middle" uses an unknown model anthropic/claude-sonet-5-5. Did you mean "claude-sonnet-5-5"? ` +
-        `Fix its "model" under "subagents-models" in ${userConfig}.\n` +
-        "Nothing was launched and no slots were reserved. Settings are re-read on every launch, so launch again after the fix.",
+      `Intelligence preset "middle" uses an unknown model anthropic/claude-sonet-5-5. The closest match is "claude-sonnet-5-5". ` +
+        `Fix the "model" under "subagents-models" in ${userConfig}. Relaunch after the fix.`,
     );
     assert.equal(readBudget(budget).remaining, 10);
     assert.equal(fs.existsSync(namesFile), false, "no worker name was allocated");
@@ -146,7 +145,7 @@ test("launch rejects a misspelled preset model with the file to fix, and re-read
     assert.match(
       text(fromProject),
       new RegExp(
-        `claude-sonnet-5-55\\. Did you mean "claude-sonnet-5-5"\\?.*in ${projectConfig.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")}\\.`,
+        `claude-sonnet-5-55\\. The closest match is "claude-sonnet-5-5"\\..*in ${projectConfig.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")}\\.`,
       ),
     );
   } finally {
@@ -174,7 +173,7 @@ test("a worker saved with an unknown model is not resumed", async () => {
     assert.equal(
       text(result),
       `Cannot resume subagent "${f.name}": its saved session uses an unknown model original/provider-model. ` +
-        'Did you mean "provider-model-2"? Launch a new subagent instead.',
+        'The closest match is "provider-model-2". Launch a new subagent instead.',
     );
     assert.equal(f.state.backgroundJobs.size, 0);
   } finally {

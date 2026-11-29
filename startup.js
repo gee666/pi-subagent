@@ -6077,11 +6077,11 @@ import * as fs18 from "node:fs";
 import * as path21 from "node:path";
 import { createHash as createHash3, createHmac as createHmac2, randomUUID as randomUUID6 } from "node:crypto";
 import { setTimeout as delay2 } from "node:timers/promises";
-async function steerBrokerJob(endpoint, ownerToken, targetToken, message) {
+async function commandBrokerJob(endpoint, targetToken, fields) {
   const manifest = readManifest(endpoint);
   const target = openTreeConcurrencyStore(manifest.concurrencyDirectory).get(targetToken);
   const id = createHash3("sha256").update(randomUUID6()).digest("hex");
-  const request = { id, ordered: true, ownerToken, targetToken, message };
+  const request = { id, ordered: true, targetToken, ...fields };
   const mac = createHmac2("sha256", endpoint.secret).update(JSON.stringify(request)).digest("hex");
   commitCommand(endpoint, id, { request, mac });
   if (target?.status === "queued") return true;
@@ -6096,6 +6096,19 @@ async function steerBrokerJob(endpoint, ownerToken, targetToken, message) {
     readManifest(endpoint);
     await delay2(25);
   }
+}
+function steerBrokerJob(endpoint, ownerToken, targetToken, message) {
+  return commandBrokerJob(endpoint, targetToken, { ownerToken, message });
+}
+function setBrokerJobModel(endpoint, ownerToken, targetToken, settings) {
+  return commandBrokerJob(endpoint, targetToken, { kind: "model", ownerToken, settings });
+}
+function parseModelSwitch(value) {
+  if (!isRecord4(value)) return void 0;
+  const { provider, modelId, thinking } = value;
+  if (typeof provider !== "string" || typeof modelId !== "string") return void 0;
+  if (thinking !== void 0 && typeof thinking !== "string") return void 0;
+  return { provider, modelId, ...thinking === void 0 ? {} : { thinking } };
 }
 async function sendBrokerLead(endpoint, senderToken, message) {
   readManifest(endpoint);
@@ -6194,6 +6207,10 @@ function processBrokerCommands(endpoint, store, handles) {
       const current = store.get(target.token);
       if (!current || ["stopping", "canceled", "released", "rejected", "parking", "suspended", "waking"].includes(current.status) || lead && (current.status !== "running" || store.get(request.senderToken)?.status !== "running"))
         return false;
+      if (request.kind === "model") {
+        const settings = parseModelSwitch(request.settings);
+        return settings && handle.setModel ? handle.setModel(settings) : false;
+      }
       return handle.steer(lead ? `Message from subagent ${sender.name}:
 ${request.message}` : request.message);
     }).then(
@@ -6412,7 +6429,10 @@ ${message}`)
   }
 }
 function brokerProxyHandle(endpoint, spec) {
-  return { steer: (message) => steerBrokerJob(endpoint, spec.ownerToken, spec.token, message) };
+  return {
+    steer: (message) => steerBrokerJob(endpoint, spec.ownerToken, spec.token, message),
+    setModel: (settings) => setBrokerJobModel(endpoint, spec.ownerToken, spec.token, settings)
+  };
 }
 function consumedIds(ctx) {
   const consumed = /* @__PURE__ */ new Set();
@@ -8732,8 +8752,30 @@ import { createHash as createHash5 } from "node:crypto";
 function createSteeringHandle(options) {
   const { state, result, promptRequestId, sendRpc, settleDeferred } = options;
   const pending2 = state.pendingSteeringRequests ??= /* @__PURE__ */ new Map();
+  const timeoutMs = Math.max(1, options.timeoutMs ?? 3e4);
   let request = 0;
+  const commands = state.pendingRpcCommands ??= /* @__PURE__ */ new Map();
+  const call = (command) => new Promise((resolve13) => {
+    if (state.agentSettled || state.resolved || state.stopping) return resolve13(false);
+    const id = `${promptRequestId}-rpc-${++request}`;
+    const complete = (accepted) => {
+      if (!commands.delete(id)) return;
+      clearTimeout(timer);
+      resolve13(accepted);
+    };
+    const timer = setTimeout(() => {
+      appendBoundedStderr(result, `[pi-subagent] RPC ${command.type} acknowledgment timed out: ${id}
+`);
+      complete(false);
+    }, timeoutMs);
+    commands.set(id, { type: command.type, complete });
+    if (!sendRpc({ ...command, id })) complete(false);
+  });
   return {
+    async setModel({ provider, modelId, thinking }) {
+      if (!await call({ type: "set_model", provider, modelId })) return false;
+      return thinking === void 0 || call({ type: "set_thinking_level", level: thinking });
+    },
     isSettling: () => state.agentSettled || state.resolved || state.stopping === true,
     isIdle: () => state.waitingForChildren === true,
     steer(message) {
@@ -8752,14 +8794,11 @@ function createSteeringHandle(options) {
             settleDeferred();
           }
         };
-        const timer = setTimeout(
-          () => {
-            appendBoundedStderr(result, `[pi-subagent] Steering acknowledgment timed out: ${id}
+        const timer = setTimeout(() => {
+          appendBoundedStderr(result, `[pi-subagent] Steering acknowledgment timed out: ${id}
 `);
-            complete(false);
-          },
-          Math.max(1, options.timeoutMs ?? 3e4)
-        );
+          complete(false);
+        }, timeoutMs);
         pending2.set(id, complete);
         if (!sendRpc({ id, type: "prompt", message, streamingBehavior: "steer" })) complete(false);
       });
@@ -8805,6 +8844,18 @@ function createProtocolHandler(options) {
       state.activeToolCallIds.add(event.toolCallId);
     } else if (event?.type === "tool_execution_end" && typeof event.toolCallId === "string") {
       state.activeToolCallIds.delete(event.toolCallId);
+    }
+    if (event.type === "response" && typeof event.id === "string") {
+      const command = state.pendingRpcCommands?.get(event.id);
+      if (command && command.type === event.command) {
+        if (event.success !== true) {
+          const error = typeof event.error === "string" ? event.error : "unknown RPC error";
+          appendBoundedStderr(result, `[pi-subagent] RPC ${command.type} rejected: ${error}
+`);
+        }
+        command.complete(event.success === true);
+        return;
+      }
     }
     if (event.type === "response" && event.command === "prompt" && typeof event.id === "string") {
       const complete = state.pendingSteeringRequests?.get(event.id);
@@ -8950,6 +9001,7 @@ async function runAttempt(opts, result, piArgs, prompt, attempt, emitUpdate) {
     };
     const failPendingSteering = () => {
       for (const complete of state.pendingSteeringRequests.values()) complete(false);
+      for (const { complete } of [...state.pendingRpcCommands?.values() ?? []]) complete(false);
     };
     const startupTimeoutMs = startupTimeoutMsOverride ?? configuredNonNegativeInt(SUBAGENT_STARTUP_TIMEOUT_ENV, DEFAULT_STARTUP_TIMEOUT_MS, false, opts.settings);
     const doResolve = (code) => {
@@ -10383,25 +10435,21 @@ function findModelProblem(registry, spec) {
   return known ? check(registry, known[0], known[1]) : void 0;
 }
 function describeModelProblem(problem) {
-  const hint = problem.suggestion ? ` Did you mean "${problem.suggestion}"?` : "";
+  const hint = problem.suggestion ? ` The closest match is "${problem.suggestion}".` : "";
   return `${problem.unknownProvider ? "unknown provider in" : "unknown model"} ${problem.model}.${hint}`;
 }
-function assertLaunchModels(registry, launches, presetsFile) {
-  const problems = /* @__PURE__ */ new Map();
+function assertLaunchModels(registry, launches, presetsFile, retry = "Relaunch after the fix.") {
+  const problems = /* @__PURE__ */ new Set();
   for (const { model, preset, agent } of launches) {
     const problem = findModelProblem(registry, model);
     if (!problem) continue;
     const field = problem.unknownProvider ? "provider" : "model";
-    const where = preset ? `Intelligence preset "${preset}" uses an ${describeModelProblem(problem)} Fix its "${field}" under "subagents-models" in ${presetsFile ?? "your pi-subagent.json"}.` : agent?.filePath && agent.model && model.model === agent.model ? `Agent "${agent.name}" uses an ${describeModelProblem(problem)} Fix "model" in ${agent.filePath}.` : `The subagent model is an ${describeModelProblem(problem)} Check ${SUBAGENT_FALLBACK_MODEL_ENV2} or the --model flag.`;
-    problems.set(where, where);
+    const what = describeModelProblem(problem);
+    problems.add(
+      preset ? `Intelligence preset "${preset}" uses an ${what} Fix the "${field}" under "subagents-models" in ${presetsFile ?? "your pi-subagent.json"}.` : agent?.filePath && agent.model && model.model === agent.model ? `Agent "${agent.name}" uses an ${what} Fix the "model" in ${agent.filePath}.` : `The subagent model is an ${what} Check ${SUBAGENT_FALLBACK_MODEL_ENV2} or the --model flag.`
+    );
   }
-  if (!problems.size) return;
-  throw new SubagentModelError(
-    [
-      ...problems.values(),
-      "Nothing was launched and no slots were reserved. Settings are re-read on every launch, so launch again after the fix."
-    ].join("\n")
-  );
+  if (problems.size) throw new SubagentModelError(`${[...problems].join("\n")} ${retry}`);
 }
 
 // extension/progress-preview.ts
@@ -12588,6 +12636,29 @@ name accepts one name or an array of names to receive the same message concurren
   });
 }
 
+// extension/preset-settings.ts
+function currentPresetSettings(state, worker) {
+  const preset = worker.intelligence ? state.intelligencePresets?.find((item) => item.name === worker.intelligence) : void 0;
+  if (!preset) return void 0;
+  return {
+    provider: preset.provider,
+    model: `${preset.provider}/${preset.model}`,
+    thinking: preset.thinking,
+    intelligence: preset.name
+  };
+}
+function sameModelSettings(worker, preset) {
+  const model = worker.provider && !worker.model?.startsWith(`${worker.provider}/`) ? `${worker.provider}/${worker.model}` : worker.model;
+  return model === preset.model && worker.thinking === preset.thinking;
+}
+function modelSwitch(preset) {
+  return {
+    provider: preset.provider,
+    modelId: preset.model.slice(preset.provider.length + 1),
+    thinking: preset.thinking
+  };
+}
+
 // extension/child-ownership.ts
 function assertDirectChild(state, name) {
   const agents = state.currentNamesFile ? readNamesRegistry(state.currentNamesFile).agents : {};
@@ -12655,8 +12726,9 @@ async function messageExternalAgent(state, name, message, options = {}) {
 }
 
 // extension/message-tool.ts
-var CHILD_DESCRIPTION = "Send the same message to one or more named subagents. Running subagents are steered; idle subagents resume with their saved context and original model settings. Returns without waiting for completion. Optional max_subagents_allowed replaces its lifetime descendant cap without resetting spending or refunding reserved slots. Omit to retain its allowance.";
+var CHILD_DESCRIPTION = "Send the same message to one or more named subagents. Running subagents are steered; idle subagents resume with their saved context. Subagents launched with an intelligence preset follow its current settings; others keep their original model. Returns without waiting for completion. Optional max_subagents_allowed replaces its lifetime descendant cap without resetting spending or refunding reserved slots. Omit to retain its allowance.";
 var EXTERNAL_DESCRIPTION = " You can also message other main agents on this machine by the names discover_external_agents lists, for example to coordinate shared resources. Running agents are steered and idle ones wake up; they can reply to you the same way. max_subagents_allowed does not apply to external agents.";
+var RETRY = "Message the subagent again after the fix.";
 function registerMessageAgentTool(state) {
   registerMessageBatchTool(state, {
     name: MESSAGE_AGENT_TOOL_NAME,
@@ -12711,6 +12783,7 @@ function registerMessageAgentTool(state) {
         if (external) return result(external, "sent");
         if (!state.canDelegate) throw new Error("Subagent messaging is disabled for this session.");
         assertChildCanReceiveMessage(state, name);
+        state.refreshRegisteredToolPrompts?.(ctx.cwd, ctx.isProjectTrusted());
         recordToolCallStart(toolCallId);
         updateLatestBroadcastTargets(state, void 0);
         const runningHandle = () => Array.from(state.activeSubagents.values()).find((item) => item.name === name);
@@ -12732,6 +12805,21 @@ function registerMessageAgentTool(state) {
           if (max_subagents_allowed !== void 0) {
             if (!namesFile) throw new Error("No subagent name registry is available in this session.");
             overrideBudget(readNamesRegistry(namesFile).agents[name]?.budget);
+          }
+          const saved = namesFile ? readNamesRegistry(namesFile).agents[name] : void 0;
+          const preset2 = saved && currentPresetSettings(state, saved);
+          if (saved && preset2) {
+            assertLaunchModels(
+              ctx.modelRegistry,
+              [{ model: preset2, preset: preset2.intelligence }],
+              state.intelligencePresetsFile,
+              RETRY
+            );
+            if (!sameModelSettings(saved, preset2)) {
+              if (!await running.handle.setModel?.(modelSwitch(preset2)))
+                throw new Error(`Subagent "${name}" could not switch to ${preset2.model}. The message was not sent.`);
+              await updateNameRecord(namesFile, name, preset2);
+            }
           }
           const accepted = await running.handle.steer(message);
           if (accepted !== false) {
@@ -12810,7 +12898,16 @@ function registerMessageAgentTool(state) {
           );
         }
         checkCurrent();
-        const savedModel = findModelProblem(ctx.modelRegistry, originalModelSettings(resolution.record));
+        const original = originalModelSettings(resolution.record);
+        const preset = currentPresetSettings(state, original);
+        if (preset)
+          assertLaunchModels(
+            ctx.modelRegistry,
+            [{ model: preset, preset: preset.intelligence }],
+            state.intelligencePresetsFile,
+            RETRY
+          );
+        const savedModel = preset ? void 0 : findModelProblem(ctx.modelRegistry, original);
         if (savedModel)
           throw new Error(
             `Cannot resume subagent "${name}": its saved session uses an ${describeModelProblem(savedModel)} Launch a new subagent instead.`
@@ -12821,7 +12918,7 @@ function registerMessageAgentTool(state) {
         checkCurrent();
         const budget = resolution.record.budget ?? createBudget(path32.join(resolution.record.sessionDir, "legacy-budget"), 0);
         overrideBudget(budget);
-        const settings = originalModelSettings(resolution.record);
+        const settings = preset ?? original;
         await updateNameRecord(namesFile, name, { lastResumePrompt: message, ...settings });
         checkCurrent();
         const agents = [...discovery.agents];

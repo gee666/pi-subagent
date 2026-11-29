@@ -27,16 +27,19 @@ import { ensureBudget } from "./runtime.js";
 import { SingleMessageSubagentParams as MessageSubagentParams, validatePreparedArguments } from "./schemas.js";
 import { registerMessageBatchTool } from "./message-batch.js";
 import type { ExtensionState } from "./state.js";
-import { describeModelProblem, findModelProblem } from "./model-validation.js";
+import { assertLaunchModels, describeModelProblem, findModelProblem } from "./model-validation.js";
+import { currentPresetSettings, modelSwitch, sameModelSettings } from "./preset-settings.js";
 import { assertChildCanReceiveMessage } from "./child-ownership.js";
 import { messageExternalAgent } from "./external-message.js";
 import { configuredMessagePrompt } from "./prompts.js";
 import { MESSAGE_AGENT_TOOL_NAME } from "../types.js";
 
 const CHILD_DESCRIPTION =
-  "Send the same message to one or more named subagents. Running subagents are steered; idle subagents resume with their saved context and original model settings. Returns without waiting for completion. Optional max_subagents_allowed replaces its lifetime descendant cap without resetting spending or refunding reserved slots. Omit to retain its allowance.";
+  "Send the same message to one or more named subagents. Running subagents are steered; idle subagents resume with their saved context. Subagents launched with an intelligence preset follow its current settings; others keep their original model. Returns without waiting for completion. Optional max_subagents_allowed replaces its lifetime descendant cap without resetting spending or refunding reserved slots. Omit to retain its allowance.";
 const EXTERNAL_DESCRIPTION =
   " You can also message other main agents on this machine by the names discover_external_agents lists, for example to coordinate shared resources. Running agents are steered and idle ones wake up; they can reply to you the same way. max_subagents_allowed does not apply to external agents.";
+
+const RETRY = "Message the subagent again after the fix.";
 
 export function registerMessageAgentTool(state: ExtensionState) {
   registerMessageBatchTool(state, {
@@ -95,6 +98,8 @@ export function registerMessageAgentTool(state: ExtensionState) {
         if (external) return result(external, "sent");
         if (!state.canDelegate) throw new Error("Subagent messaging is disabled for this session.");
         assertChildCanReceiveMessage(state, name);
+        // Pick up settings edited or project files added since the session started.
+        state.refreshRegisteredToolPrompts?.(ctx.cwd, ctx.isProjectTrusted());
         recordToolCallStart(toolCallId);
         updateLatestBroadcastTargets(state, undefined);
 
@@ -119,6 +124,21 @@ export function registerMessageAgentTool(state: ExtensionState) {
           if (max_subagents_allowed !== undefined) {
             if (!namesFile) throw new Error("No subagent name registry is available in this session.");
             overrideBudget(readNamesRegistry(namesFile).agents[name]?.budget);
+          }
+          const saved = namesFile ? readNamesRegistry(namesFile).agents[name] : undefined;
+          const preset = saved && currentPresetSettings(state, saved);
+          if (saved && preset) {
+            assertLaunchModels(
+              ctx.modelRegistry,
+              [{ model: preset, preset: preset.intelligence }],
+              state.intelligencePresetsFile,
+              RETRY,
+            );
+            if (!sameModelSettings(saved, preset)) {
+              if (!(await running.handle.setModel?.(modelSwitch(preset))))
+                throw new Error(`Subagent "${name}" could not switch to ${preset.model}. The message was not sent.`);
+              await updateNameRecord(namesFile, name, preset);
+            }
           }
           const accepted = await running.handle.steer(message);
           if (accepted !== false) {
@@ -206,7 +226,16 @@ export function registerMessageAgentTool(state: ExtensionState) {
           );
         }
         checkCurrent();
-        const savedModel = findModelProblem(ctx.modelRegistry, originalModelSettings(resolution.record));
+        const original = originalModelSettings(resolution.record);
+        const preset = currentPresetSettings(state, original);
+        if (preset)
+          assertLaunchModels(
+            ctx.modelRegistry,
+            [{ model: preset, preset: preset.intelligence }],
+            state.intelligencePresetsFile,
+            RETRY,
+          );
+        const savedModel = preset ? undefined : findModelProblem(ctx.modelRegistry, original);
         if (savedModel)
           throw new Error(
             `Cannot resume subagent "${name}": its saved session uses an ${describeModelProblem(savedModel)} Launch a new subagent instead.`,
@@ -218,7 +247,7 @@ export function registerMessageAgentTool(state: ExtensionState) {
         const budget =
           resolution.record.budget ?? createBudget(path.join(resolution.record.sessionDir, "legacy-budget"), 0);
         overrideBudget(budget);
-        const settings = originalModelSettings(resolution.record);
+        const settings = preset ?? original;
         await updateNameRecord(namesFile, name, { lastResumePrompt: message, ...settings });
         checkCurrent();
 

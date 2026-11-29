@@ -81,6 +81,7 @@ export async function runAttempt(
 
     const failPendingSteering = () => {
       for (const complete of state.pendingSteeringRequests!.values()) complete(false);
+      for (const { complete } of [...(state.pendingRpcCommands?.values() ?? [])]) complete(false);
     };
 
     const startupTimeoutMs =

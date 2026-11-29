@@ -41,7 +41,7 @@ test("installed Pi loader's message_agent accepts strict-provider null budgets a
         const texts = [];
         for (const value of values.filter(Boolean)) {
           const validated = validateToolArguments(tool, { name: tool.name, arguments: value });
-          const result = await tool.execute("sdk-message", validated, undefined, undefined, { cwd: ${JSON.stringify(root)} });
+          const result = await tool.execute("sdk-message", validated, undefined, undefined, { cwd: ${JSON.stringify(root)}, isProjectTrusted: () => false });
           texts.push(result.content[0].text);
         }
         return texts;

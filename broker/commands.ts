@@ -2,21 +2,22 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import type { RunningSubagentHandle } from "../runner/options.js";
+import type { ModelSwitch, RunningSubagentHandle } from "../runner/options.js";
 import { openTreeConcurrencyStore, type TreeConcurrencyStore } from "../storage/tree-concurrency.js";
 import type { BrokerEndpoint } from "./contracts.js";
 import { readManifest, writeExclusive } from "./files.js";
+import { isRecord } from "../types/records.js";
 
-export async function steerBrokerJob(
+/** Ordered per target: a model switch sent before a message is applied first. */
+async function commandBrokerJob(
   endpoint: BrokerEndpoint,
-  ownerToken: string,
   targetToken: string,
-  message: string,
+  fields: Record<string, unknown>,
 ): Promise<boolean> {
   const manifest = readManifest(endpoint);
   const target = openTreeConcurrencyStore(manifest.concurrencyDirectory).get(targetToken);
   const id = createHash("sha256").update(randomUUID()).digest("hex");
-  const request = { id, ordered: true, ownerToken, targetToken, message };
+  const request = { id, ordered: true, targetToken, ...fields };
   const mac = createHmac("sha256", endpoint.secret).update(JSON.stringify(request)).digest("hex");
   commitCommand(endpoint, id, { request, mac });
   if (target?.status === "queued") return true; // Durable queued delivery, not model acceptance yet.
@@ -32,6 +33,32 @@ export async function steerBrokerJob(
     readManifest(endpoint);
     await delay(25);
   }
+}
+
+export function steerBrokerJob(
+  endpoint: BrokerEndpoint,
+  ownerToken: string,
+  targetToken: string,
+  message: string,
+): Promise<boolean> {
+  return commandBrokerJob(endpoint, targetToken, { ownerToken, message });
+}
+
+export function setBrokerJobModel(
+  endpoint: BrokerEndpoint,
+  ownerToken: string,
+  targetToken: string,
+  settings: ModelSwitch,
+): Promise<boolean> {
+  return commandBrokerJob(endpoint, targetToken, { kind: "model", ownerToken, settings });
+}
+
+function parseModelSwitch(value: unknown): ModelSwitch | undefined {
+  if (!isRecord(value)) return undefined;
+  const { provider, modelId, thinking } = value;
+  if (typeof provider !== "string" || typeof modelId !== "string") return undefined;
+  if (thinking !== undefined && typeof thinking !== "string") return undefined;
+  return { provider, modelId, ...(thinking === undefined ? {} : { thinking }) };
 }
 
 export async function sendBrokerLead(endpoint: BrokerEndpoint, senderToken: string, message: string): Promise<boolean> {
@@ -166,6 +193,10 @@ export function processBrokerCommands(
           (lead && (current.status !== "running" || store.get(request.senderToken)?.status !== "running"))
         )
           return false;
+        if (request.kind === "model") {
+          const settings = parseModelSwitch(request.settings);
+          return settings && handle.setModel ? handle.setModel(settings) : false;
+        }
         return handle.steer(lead ? `Message from subagent ${sender!.name}:\n${request.message}` : request.message);
       })
       .then(

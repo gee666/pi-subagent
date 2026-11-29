@@ -5,7 +5,7 @@ import { parseRpcEvent, processRpcEvent } from "./events.js";
 import { appendBoundedStderr } from "./result.js";
 import type { AttemptState } from "./attempt-state.js";
 import { isLeadMessageEvent } from "./lead-message.js";
-import type { RunAgentOptions, RunningSubagentHandle } from "./options.js";
+import type { ModelSwitch, RunAgentOptions, RunningSubagentHandle } from "./options.js";
 
 interface ProtocolOptions {
   state: AttemptState;
@@ -29,8 +29,31 @@ export function createSteeringHandle(
 ): RunningSubagentHandle {
   const { state, result, promptRequestId, sendRpc, settleDeferred } = options;
   const pending = (state.pendingSteeringRequests ??= new Map());
+  const timeoutMs = Math.max(1, options.timeoutMs ?? 30_000);
   let request = 0;
+  const commands = (state.pendingRpcCommands ??= new Map());
+  /** One RPC command answered by Pi's matching response, without steering settlement bookkeeping. */
+  const call = (command: { type: string } & Record<string, unknown>) =>
+    new Promise<boolean>((resolve) => {
+      if (state.agentSettled || state.resolved || state.stopping) return resolve(false);
+      const id = `${promptRequestId}-rpc-${++request}`;
+      const complete = (accepted: boolean) => {
+        if (!commands.delete(id)) return;
+        clearTimeout(timer);
+        resolve(accepted);
+      };
+      const timer = setTimeout(() => {
+        appendBoundedStderr(result, `[pi-subagent] RPC ${command.type} acknowledgment timed out: ${id}\n`);
+        complete(false);
+      }, timeoutMs);
+      commands.set(id, { type: command.type, complete });
+      if (!sendRpc({ ...command, id })) complete(false);
+    });
   return {
+    async setModel({ provider, modelId, thinking }: ModelSwitch) {
+      if (!(await call({ type: "set_model", provider, modelId }))) return false;
+      return thinking === undefined || call({ type: "set_thinking_level", level: thinking });
+    },
     isSettling: () => state.agentSettled || state.resolved || state.stopping === true,
     isIdle: () => state.waitingForChildren === true,
     steer(message: string): Promise<boolean> {
@@ -51,13 +74,10 @@ export function createSteeringHandle(
             settleDeferred();
           }
         };
-        const timer = setTimeout(
-          () => {
-            appendBoundedStderr(result, `[pi-subagent] Steering acknowledgment timed out: ${id}\n`);
-            complete(false);
-          },
-          Math.max(1, options.timeoutMs ?? 30_000),
-        );
+        const timer = setTimeout(() => {
+          appendBoundedStderr(result, `[pi-subagent] Steering acknowledgment timed out: ${id}\n`);
+          complete(false);
+        }, timeoutMs);
         pending.set(id, complete);
         // Raw steer bypasses the input hook and loses nested broadcasts.
         if (!sendRpc({ id, type: "prompt", message, streamingBehavior: "steer" })) complete(false);
@@ -115,6 +135,18 @@ export function createProtocolHandler(options: ProtocolOptions): (line: string) 
       state.activeToolCallIds.add(event.toolCallId);
     } else if (event?.type === "tool_execution_end" && typeof event.toolCallId === "string") {
       state.activeToolCallIds.delete(event.toolCallId);
+    }
+
+    if (event.type === "response" && typeof event.id === "string") {
+      const command = state.pendingRpcCommands?.get(event.id);
+      if (command && command.type === event.command) {
+        if (event.success !== true) {
+          const error = typeof event.error === "string" ? event.error : "unknown RPC error";
+          appendBoundedStderr(result, `[pi-subagent] RPC ${command.type} rejected: ${error}\n`);
+        }
+        command.complete(event.success === true);
+        return;
+      }
     }
 
     if (event.type === "response" && event.command === "prompt" && typeof event.id === "string") {
