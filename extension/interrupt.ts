@@ -161,16 +161,15 @@ function stopAllSubagentWork(state: ExtensionState, ctx: ExtensionContext): void
  * The session is idle here; the message is appended without starting a run.
  */
 function reportStop(state: ExtensionState, statuses: Array<{ name: string; status: string }>): void {
-  const list = (status: string) => statuses.filter((entry) => entry.status === status).map(({ name }) => name);
-  const stopped = list("stopped");
-  const canceled = list("canceled");
-  if (!stopped.length && !canceled.length) return;
-  const lines = ["The user pressed Escape and stopped subagent work. These workers are no longer running:"];
-  if (stopped.length) lines.push(`- stopped: ${stopped.join(", ")}`);
-  if (canceled.length) lines.push(`- canceled before starting: ${canceled.join(", ")}`);
-  lines.push("They will not report results. Use message_agent to resume a direct child if its work is still needed.");
+  const names = statuses.filter(({ status }) => status === "stopped" || status === "canceled").map(({ name }) => name);
+  if (!names.length) return;
   state.pi.sendMessage(
-    { customType: SUBAGENT_MESSAGE_TYPE, content: lines.join("\n"), display: true, details: undefined },
+    {
+      customType: SUBAGENT_MESSAGE_TYPE,
+      content: `The user stopped agents: ${names.join(", ")}`,
+      display: true,
+      details: undefined,
+    },
     { triggerTurn: false },
   );
 }

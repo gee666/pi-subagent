@@ -40,12 +40,7 @@ test("idle Escape stops real running workers and queued work", { timeout: 15000 
     assert.deepEqual(f.notices, []);
     assert.deepEqual(f.stopReports(), [
       {
-        content: [
-          "The user pressed Escape and stopped subagent work. These workers are no longer running:",
-          `- stopped: ${names[0]}`,
-          `- canceled before starting: ${names[1]}`,
-          "They will not report results. Use message_agent to resume a direct child if its work is still needed.",
-        ].join("\n"),
+        content: `The user stopped agents: ${names.join(", ")}`,
         display: true,
         options: { triggerTurn: false },
       },
@@ -115,10 +110,7 @@ test(
       for (const name of ["parent", "detached-child", "queued-child"])
         assert.ok(readWorkerStops(f.state.currentNamesFile).has(name));
       const [report] = f.stopReports();
-      assert.match(
-        String(report?.content),
-        /- stopped: parent, detached-child\n- canceled before starting: queued-child\n/,
-      );
+      assert.equal(report?.content, "The user stopped agents: parent, detached-child, queued-child");
     } finally {
       for (const process of processes) killProcessTreeImmediately(process);
       await Promise.all(closed);

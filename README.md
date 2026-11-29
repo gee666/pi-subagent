@@ -127,7 +127,7 @@ Do not use Bash `sleep` or polling loops to wait for workers. Continue useful wo
 
 Escape works in two steps. While the main agent is running, Escape aborts only the main agent, as in plain Pi, and subagents keep running. Completions that were queued for the aborted run still appear in the transcript, but they do not start another run. Later completions wake the lead as usual.
 
-Press Escape again once the main agent is idle to stop all running, queued, and parked subagent work, including detached descendants. It also cancels a pending recovery. A message in the transcript lists the stopped and canceled workers. It does not wake the main agent, which reads it with your next prompt and so knows those workers are gone. Escape that Pi gives to something else stops nothing:
+Press Escape again once the main agent is idle to stop all running, queued, and parked subagent work, including detached descendants. It also cancels a pending recovery. A message in the transcript, `The user stopped agents: Ann, Bob`, names them. It does not wake the main agent, which reads it with your next prompt and so knows those workers are gone. Escape that Pi gives to something else stops nothing:
 
 - overlays and dialogs, such as `/subagent:expand` or a watcher, which close on Escape
 - the autocomplete menu
