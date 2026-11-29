@@ -6,6 +6,8 @@ export { PI_SUBAGENTS_CONFIG_FILE, PI_SUBAGENT_CONFIG_FILE, findProjectConfig } 
 export interface PiSubagentsConfig {
   toolPrompts: Record<string, string>;
   intelligencePresets: IntelligencePreset[];
+  /** The file whose subagents-models section is in effect. */
+  intelligencePresetsFile?: string;
   settings: SubagentSettings;
 }
 
@@ -43,12 +45,14 @@ export function loadPiSubagentsConfig(
   const settings: SubagentSettings = {};
   const toolPrompts: Record<string, string> = {};
   let intelligencePresets: IntelligencePreset[] = [];
+  let intelligencePresetsFile: string | undefined;
   for (const filePath of new Set(paths)) {
     const config = readConfig(filePath);
     Object.assign(toolPrompts, readToolPrompts(config, filePath));
     Object.assign(settings, readSettings(config, filePath, personalPaths.has(filePath)));
     if (Object.hasOwn(config, "subagents-models")) {
       intelligencePresets = [];
+      intelligencePresetsFile = filePath;
       try {
         intelligencePresets = parseIntelligencePresets(config["subagents-models"]);
       } catch {
@@ -57,9 +61,11 @@ export function loadPiSubagentsConfig(
     }
   }
   const effectiveSettings = withSessionSettings(settings, overrides);
+  const enabled = intelligenceEnabled(intelligencePresets, effectiveSettings);
   return {
     toolPrompts,
     settings: effectiveSettings,
-    intelligencePresets: intelligenceEnabled(intelligencePresets, effectiveSettings) ? intelligencePresets : [],
+    intelligencePresets: enabled ? intelligencePresets : [],
+    ...(enabled ? { intelligencePresetsFile } : {}),
   };
 }

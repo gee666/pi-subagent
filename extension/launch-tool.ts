@@ -15,6 +15,7 @@ import type { WorkerStatus } from "./scheduler.js";
 import { launchReceipt } from "./launch-result.js";
 import { assertBrokerLaunchReceipts } from "./broker-execution.js";
 import { formatModelFlag } from "./models.js";
+import { assertLaunchModels, SubagentModelError } from "./model-validation.js";
 import {
   confirmProjectAgentsIfNeeded,
   filterAgentsForCurrentLayer,
@@ -70,6 +71,8 @@ export function registerSubagentsTool(state: ExtensionState) {
       const toolResult = await (async () => {
         try {
           if (!state.canDelegate) throw new Error("Subagent delegation is disabled for this session.");
+          // Pick up settings edited or project files added since the session started.
+          state.refreshRegisteredToolPrompts?.(ctx.cwd, ctx.isProjectTrusted());
           recordToolCallStart(toolCallId);
           updateLatestBroadcastTargets(state, undefined);
           const discovery = discoverAgents(ctx.cwd, "both", state.settings);
@@ -103,6 +106,17 @@ export function registerSubagentsTool(state: ExtensionState) {
               );
             }
           }
+          const parentModel = formatModelFlag(getParentModelForSubagent(state, ctx));
+          assertLaunchModels(
+            ctx.modelRegistry,
+            tasks.map((task) => {
+              const agent = agents.find((candidate) => candidate.name === task.agent);
+              const preset = selectIntelligence(state.intelligencePresets, task.intelligence, state.settings);
+              const model = resolveLaunchModelSettings(agent ?? {}, parentModel, preset, state.settings);
+              return { model, preset: preset?.name, agent };
+            }),
+            state.intelligencePresetsFile,
+          );
           if (tasks.length > state.maxTasksPerCall)
             throw new SubagentBudgetError(
               `Too many tasks: ${tasks.length}. Batch capacity is ${state.maxTasksPerCall}. No slots were reserved.`,
@@ -309,7 +323,7 @@ export function registerSubagentsTool(state: ExtensionState) {
             toolCallId,
           );
         } catch (err) {
-          if (err instanceof SubagentBudgetError) {
+          if (err instanceof SubagentBudgetError || err instanceof SubagentModelError) {
             return {
               content: [{ type: "text" as const, text: err.message }],
               details: buildSubagentDetails("single", DEFAULT_DELEGATION_MODE, null, []),

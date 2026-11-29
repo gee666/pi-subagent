@@ -27,6 +27,7 @@ import { ensureBudget } from "./runtime.js";
 import { SingleMessageSubagentParams as MessageSubagentParams, validatePreparedArguments } from "./schemas.js";
 import { registerMessageBatchTool } from "./message-batch.js";
 import type { ExtensionState } from "./state.js";
+import { describeModelProblem, findModelProblem } from "./model-validation.js";
 import { assertChildCanReceiveMessage } from "./child-ownership.js";
 import { messageExternalAgent } from "./external-message.js";
 import { configuredMessagePrompt } from "./prompts.js";
@@ -205,6 +206,11 @@ export function registerMessageAgentTool(state: ExtensionState) {
           );
         }
         checkCurrent();
+        const savedModel = findModelProblem(ctx.modelRegistry, originalModelSettings(resolution.record));
+        if (savedModel)
+          throw new Error(
+            `Cannot resume subagent "${name}": its saved session uses an ${describeModelProblem(savedModel)} Launch a new subagent instead.`,
+          );
         const marker = await markResumeActive(namesFile, name, ownerId);
         if ("error" in marker) throw new Error(marker.error);
         marked = true;

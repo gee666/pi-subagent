@@ -1,3 +1,4 @@
+import { anyModelRegistry } from "./helpers/tool-context.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as fs from "node:fs";
@@ -82,7 +83,7 @@ test("registered messaging validates arguments before side effects and retains s
     hasUI: false,
     model: model("changed-parent", "different"),
     isProjectTrusted: () => true,
-    modelRegistry: hostDouble<ExtensionContext["modelRegistry"]>({}),
+    modelRegistry: anyModelRegistry(),
     sessionManager: hostDouble<ExtensionContext["sessionManager"]>({
       getEntries: () => entries,
       getBranch: () => entries,

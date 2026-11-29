@@ -1,3 +1,4 @@
+import { anyModelRegistry } from "./helpers/tool-context.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as fs from "node:fs";
@@ -85,7 +86,7 @@ test("owned resumes retain original settings across configuration changes and re
     hasUI: false,
     isProjectTrusted: () => true,
     model: model("parent", "live"),
-    modelRegistry: hostDouble<ExtensionContext["modelRegistry"]>({}),
+    modelRegistry: anyModelRegistry(),
     sessionManager: hostDouble<ExtensionContext["sessionManager"]>({
       getEntries: () => entries,
       getBranch: () => entries,

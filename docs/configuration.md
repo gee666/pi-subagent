@@ -207,6 +207,8 @@ Tool result rows show the selected preset, for example `Nicolas (Junior/code-wri
 
 Configuration follows the trust checks and file order above. The nearest `subagents-models` block replaces the entire inherited block. An empty list disables selection. Invalid blocks warn and disable selection rather than using a partial list.
 
+Every launch re-reads the configuration files, including a project file created after Pi started, so a corrected preset applies to the next launch without a reload. Before reserving names or slots, a launch checks each worker's model against Pi's model list. Pi would otherwise start a worker for a known provider with a misspelled model id, and every request of that worker would fail. With a retrying extension such as pi-limits-wait, such a worker can wait for hours without ever running. The launch is rejected instead, naming the unknown model, the closest real model id, and the file to fix, for example `Intelligence preset "middle" uses an unknown model anthropic/claude-sonet-5-5. Did you mean "claude-sonnet-5-5"? Fix its "model" under "subagents-models" in /home/me/.pi/agent/pi-subagent.json.` A named resume whose saved model is unknown is rejected the same way.
+
 To disable inherited intelligence presets in a project, put this in its `.pi/pi-subagent.json`:
 
 ```json
@@ -215,7 +217,7 @@ To disable inherited intelligence presets in a project, put this in its `.pi/pi-
 }
 ```
 
-This disables presets from parents and global files without disabling other inherited settings. Alternatively, `"subagents-models": []` clears the inherited list. Explicit disabling is not treated as missing, so it does not trigger fallback. Environment variables and session commands still take priority. Nested workers load configuration using the same rules. Reload Pi after changing settings.
+This disables presets from parents and global files without disabling other inherited settings. Alternatively, `"subagents-models": []` clears the inherited list. Explicit disabling is not treated as missing, so it does not trigger fallback. Environment variables and session commands still take priority. Nested workers load configuration using the same rules.
 
 The old `smart-decision` block is ignored. Remove it and its router credentials when migrating. Configuration files are no longer modified at runtime.
 

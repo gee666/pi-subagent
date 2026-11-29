@@ -382,12 +382,14 @@ function loadPiSubagentsConfig(cwd, includeProject = false, overrides) {
   const settings = {};
   const toolPrompts = {};
   let intelligencePresets = [];
+  let intelligencePresetsFile;
   for (const filePath of new Set(paths)) {
     const config = readConfig(filePath);
     Object.assign(toolPrompts, readToolPrompts(config, filePath));
     Object.assign(settings, readSettings(config, filePath, personalPaths.has(filePath)));
     if (Object.hasOwn(config, "subagents-models")) {
       intelligencePresets = [];
+      intelligencePresetsFile = filePath;
       try {
         intelligencePresets = parseIntelligencePresets(config["subagents-models"]);
       } catch {
@@ -396,10 +398,12 @@ function loadPiSubagentsConfig(cwd, includeProject = false, overrides) {
     }
   }
   const effectiveSettings = withSessionSettings(settings, overrides);
+  const enabled = intelligenceEnabled(intelligencePresets, effectiveSettings);
   return {
     toolPrompts,
     settings: effectiveSettings,
-    intelligencePresets: intelligenceEnabled(intelligencePresets, effectiveSettings) ? intelligencePresets : []
+    intelligencePresets: enabled ? intelligencePresets : [],
+    ...enabled ? { intelligencePresetsFile } : {}
   };
 }
 
@@ -10328,6 +10332,78 @@ function startedResult(task, name, budget, sessionDir, intelligence) {
   };
 }
 
+// extension/model-validation.ts
+var SubagentModelError = class extends Error {
+};
+function distance(a, b) {
+  let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= a.length; i++) {
+    const current = [i];
+    for (let j = 1; j <= b.length; j++)
+      current[j] = Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    previous = current;
+  }
+  return previous[b.length];
+}
+function closest(value, candidates) {
+  let best;
+  for (const candidate of new Set(candidates)) {
+    const cost = distance(value.toLowerCase(), candidate.toLowerCase());
+    if (!best || cost < best.cost) best = { candidate, cost };
+  }
+  return best && best.cost <= Math.max(2, Math.floor(value.length / 4)) ? best.candidate : void 0;
+}
+function check(registry, provider, id) {
+  if (registry.find(provider, id)) return void 0;
+  const models = registry.getAll();
+  const providerModels = models.filter((model) => model.provider === provider).map((model) => model.id);
+  if (!providerModels.length)
+    return {
+      model: `${provider}/${id}`,
+      suggestion: closest(
+        provider,
+        models.map((model) => model.provider)
+      ),
+      unknownProvider: true
+    };
+  return { model: `${provider}/${id}`, suggestion: closest(id, providerModels), unknownProvider: false };
+}
+function findModelProblem(registry, spec) {
+  const model = spec.model;
+  if (!model) return void 0;
+  if (spec.provider) {
+    const id = model.startsWith(`${spec.provider}/`) ? model.slice(spec.provider.length + 1) : model;
+    return check(registry, spec.provider, id);
+  }
+  const splits = [];
+  for (let index = model.indexOf("/"); index > 0; index = model.indexOf("/", index + 1))
+    splits.push([model.slice(0, index), model.slice(index + 1)]);
+  if (!splits.length || splits.some(([provider, id]) => registry.find(provider, id))) return void 0;
+  const known = splits.find(([provider]) => registry.getAll().some((entry) => entry.provider === provider));
+  return known ? check(registry, known[0], known[1]) : void 0;
+}
+function describeModelProblem(problem) {
+  const hint = problem.suggestion ? ` Did you mean "${problem.suggestion}"?` : "";
+  return `${problem.unknownProvider ? "unknown provider in" : "unknown model"} ${problem.model}.${hint}`;
+}
+function assertLaunchModels(registry, launches, presetsFile) {
+  const problems = /* @__PURE__ */ new Map();
+  for (const { model, preset, agent } of launches) {
+    const problem = findModelProblem(registry, model);
+    if (!problem) continue;
+    const field = problem.unknownProvider ? "provider" : "model";
+    const where = preset ? `Intelligence preset "${preset}" uses an ${describeModelProblem(problem)} Fix its "${field}" under "subagents-models" in ${presetsFile ?? "your pi-subagent.json"}.` : agent?.filePath && agent.model && model.model === agent.model ? `Agent "${agent.name}" uses an ${describeModelProblem(problem)} Fix "model" in ${agent.filePath}.` : `The subagent model is an ${describeModelProblem(problem)} Check ${SUBAGENT_FALLBACK_MODEL_ENV2} or the --model flag.`;
+    problems.set(where, where);
+  }
+  if (!problems.size) return;
+  throw new SubagentModelError(
+    [
+      ...problems.values(),
+      "Nothing was launched and no slots were reserved. Settings are re-read on every launch, so launch again after the fix."
+    ].join("\n")
+  );
+}
+
 // extension/progress-preview.ts
 var PROGRESS_ARGUMENT_CHARS = 256;
 var PROGRESS_ERROR_CHARS = 1e3;
@@ -10702,6 +10778,7 @@ function registerSubagentsTool(state) {
       const toolResult = await (async () => {
         try {
           if (!state.canDelegate) throw new Error("Subagent delegation is disabled for this session.");
+          state.refreshRegisteredToolPrompts?.(ctx.cwd, ctx.isProjectTrusted());
           recordToolCallStart(toolCallId);
           updateLatestBroadcastTargets(state, void 0);
           const discovery = discoverAgents(ctx.cwd, "both", state.settings);
@@ -10730,6 +10807,17 @@ Available agents: ${formatAgentNames(agents)}`
               );
             }
           }
+          const parentModel = formatModelFlag(getParentModelForSubagent(state, ctx));
+          assertLaunchModels(
+            ctx.modelRegistry,
+            tasks.map((task) => {
+              const agent = agents.find((candidate) => candidate.name === task.agent);
+              const preset = selectIntelligence(state.intelligencePresets, task.intelligence, state.settings);
+              const model = resolveLaunchModelSettings(agent ?? {}, parentModel, preset, state.settings);
+              return { model, preset: preset?.name, agent };
+            }),
+            state.intelligencePresetsFile
+          );
           if (tasks.length > state.maxTasksPerCall)
             throw new SubagentBudgetError(
               `Too many tasks: ${tasks.length}. Batch capacity is ${state.maxTasksPerCall}. No slots were reserved.`
@@ -10914,7 +11002,7 @@ Set ${SUBAGENT_CONFIRM_PROJECT_AGENTS_ENV}=false or =session only if this reposi
             toolCallId
           );
         } catch (err) {
-          if (err instanceof SubagentBudgetError) {
+          if (err instanceof SubagentBudgetError || err instanceof SubagentModelError) {
             return {
               content: [{ type: "text", text: err.message }],
               details: buildSubagentDetails("single", DEFAULT_DELEGATION_MODE, null, []),
@@ -12722,6 +12810,11 @@ function registerMessageAgentTool(state) {
           );
         }
         checkCurrent();
+        const savedModel = findModelProblem(ctx.modelRegistry, originalModelSettings(resolution.record));
+        if (savedModel)
+          throw new Error(
+            `Cannot resume subagent "${name}": its saved session uses an ${describeModelProblem(savedModel)} Launch a new subagent instead.`
+          );
         const marker = await markResumeActive(namesFile, name, ownerId);
         if ("error" in marker) throw new Error(marker.error);
         marked = true;
@@ -13067,6 +13160,7 @@ function registerToolsWithConfig(state, cwd, includeProject = false, force = fal
   state.registeredConfigKey = configKey;
   const presetsChanged = JSON.stringify(state.intelligencePresets) !== JSON.stringify(config.intelligencePresets);
   state.intelligencePresets = config.intelligencePresets;
+  state.intelligencePresetsFile = config.intelligencePresetsFile;
   state.settings = config.settings;
   const nextToolPrompts = config.toolPrompts;
   if (!force && !settingsChanged && !presetsChanged && sameToolPrompts(state.configuredToolPrompts, nextToolPrompts))

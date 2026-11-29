@@ -50,6 +50,7 @@ export interface ExtensionState extends DelegationDepthConfig {
   registeredConfigKey?: string;
   configuredToolPrompts: Record<string, string>;
   intelligencePresets?: PiSubagentsConfig["intelligencePresets"];
+  intelligencePresetsFile?: string;
   refreshRegisteredToolPrompts?: (cwd: string, includeProject: boolean, config?: PiSubagentsConfig) => void;
   resumeModelRegistry?: ResumeModelRegistry;
   lastRestorableModel?: ResumeModel;

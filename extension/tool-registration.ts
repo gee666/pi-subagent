@@ -37,6 +37,7 @@ export function registerToolsWithConfig(
   state.registeredConfigKey = configKey;
   const presetsChanged = JSON.stringify(state.intelligencePresets) !== JSON.stringify(config.intelligencePresets);
   state.intelligencePresets = config.intelligencePresets;
+  state.intelligencePresetsFile = config.intelligencePresetsFile;
   state.settings = config.settings;
   const nextToolPrompts = config.toolPrompts;
   if (!force && !settingsChanged && !presetsChanged && sameToolPrompts(state.configuredToolPrompts, nextToolPrompts))

@@ -1,3 +1,4 @@
+import { anyModelRegistry } from "./helpers/tool-context.js";
 import { strict as assert } from "node:assert";
 import { describe, test } from "node:test";
 import * as fs from "node:fs";
@@ -84,7 +85,7 @@ async function harness(dir: string, id: string, budget?: SubagentBudget, entries
     hasUI: false,
     isProjectTrusted: () => true,
     model: model("test", "model"),
-    modelRegistry: hostDouble<ExtensionContext["modelRegistry"]>({}),
+    modelRegistry: anyModelRegistry(),
     sessionManager: hostDouble<ExtensionContext["sessionManager"]>({
       getEntries: () => saved,
       getBranch: () => saved,
