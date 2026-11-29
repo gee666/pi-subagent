@@ -37,7 +37,19 @@ test("idle Escape stops real running workers and queued work", { timeout: 15000 
     assert.equal(runner.runs().length, 1, "queued worker must never start");
     assert.equal(f.state.activeSubagents.size, 0);
     assert.deepEqual(readBudget(f.state.currentBudget!), before);
-    assert.deepEqual(f.notices, ["Stopped 2 subagents."]);
+    assert.deepEqual(f.notices, []);
+    assert.deepEqual(f.stopReports(), [
+      {
+        content: [
+          "The user pressed Escape and stopped subagent work. These workers are no longer running:",
+          `- stopped: ${names[0]}`,
+          `- canceled before starting: ${names[1]}`,
+          "They will not report results. Use message_agent to resume a direct child if its work is still needed.",
+        ].join("\n"),
+        display: true,
+        options: { triggerTurn: false },
+      },
+    ]);
     assert.deepEqual(schedulerFor(f.state).snapshot(), []);
   } finally {
     f.emit("session_shutdown");
@@ -60,9 +72,10 @@ test("Escape while the main agent runs aborts only the main agent; a later idle 
     assert.equal(f.state.activeSubagents.size, 1);
     assert.equal(f.state.interruptEpoch, epoch);
     assert.equal(readWorkerStops(f.state.currentNamesFile).size, 0);
-    assert.deepEqual(f.notices, []);
+    assert.deepEqual(f.stopReports(), [], "aborting the main agent reports no stop");
     f.escape();
     assert.equal(f.aborts, 1, "an idle Escape does not abort anything in Pi");
+    assert.equal(f.stopReports().length, 1);
     await until(() => f.state.backgroundJobs.size === 0);
     assert.equal(f.state.activeSubagents.size, 0);
   } finally {
@@ -101,7 +114,11 @@ test(
       assert.equal(store.claim(store.enqueue("late-child", parent)), "canceled");
       for (const name of ["parent", "detached-child", "queued-child"])
         assert.ok(readWorkerStops(f.state.currentNamesFile).has(name));
-      assert.deepEqual(f.notices, ["Stopped 3 subagents."]);
+      const [report] = f.stopReports();
+      assert.match(
+        String(report?.content),
+        /- stopped: parent, detached-child\n- canceled before starting: queued-child\n/,
+      );
     } finally {
       for (const process of processes) killProcessTreeImmediately(process);
       await Promise.all(closed);

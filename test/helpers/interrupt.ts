@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { registerSubagentInterrupt } from "../../extension/interrupt.js";
+import { SUBAGENT_MESSAGE_TYPE } from "../../types.js";
 import { editorSlot } from "./editor.js";
 import { fixture } from "./message-subagent.js";
 
@@ -15,6 +16,10 @@ export async function interruptFixture(idle = true, mode: ExtensionContext["mode
   f.state.pi.registerShortcut = () => assert.fail("Escape handling must not register shortcuts");
   let aborts = 0;
   const notices: string[] = [];
+  const sent: Array<{ message: Parameters<ExtensionAPI["sendMessage"]>[0]; options: unknown }> = [];
+  f.state.pi.sendMessage = (message, options) => {
+    sent.push({ message, options });
+  };
   const entries: SessionEntry[] = [];
   const editor = editorSlot();
   Object.assign(f.ctx, {
@@ -50,6 +55,12 @@ export async function interruptFixture(idle = true, mode: ExtensionContext["mode
     emit,
     event,
     notices,
+    sent,
+    /** Service messages that tell the lead which workers Escape stopped. */
+    stopReports: () =>
+      sent
+        .filter(({ message }) => message.customType === SUBAGENT_MESSAGE_TYPE)
+        .map(({ message, options }) => ({ content: message.content, display: message.display, options })),
     /** Escape in the main editor. Pi aborts a running main agent, which then settles as aborted. */
     escape() {
       const running = !idle;

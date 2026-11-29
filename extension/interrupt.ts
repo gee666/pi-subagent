@@ -6,6 +6,7 @@ import { cachedSchedulerFor } from "./scheduler.js";
 import { clearSyntheticResumeState, restoreModelAfterResumeFailure } from "./runtime.js";
 import { stopBranches } from "./stop-tool.js";
 import type { ExtensionState } from "./state.js";
+import { SUBAGENT_MESSAGE_TYPE } from "../types.js";
 
 const LIVE_TREE_STATUSES = new Set(["queued", "running", "parking", "suspended", "waking", "stopping"]);
 
@@ -122,16 +123,19 @@ function stopAllSubagentWork(state: ExtensionState, ctx: ExtensionContext): void
   });
   hasWork ||= names.size > 0;
   if (!hasWork && !errors.length) return;
+  // Without a ledger result, the fallback below kills every gathered worker.
+  let stopped = [...names].map((name) => ({ name, status: "stopped" }));
   try {
     state.pendingInteractiveResumePrompt = null;
     state.pendingResumePlans = [];
     clearSyntheticResumeState(state);
     attempt(() => {
       if (!names.size) return;
-      const stopped = stopBranches(state, [...names]);
-      errors.push(...stopped.statuses.flatMap((status) => (status.error ? [status.error] : [])));
+      const result = stopBranches(state, [...names]);
+      stopped = result.statuses;
+      errors.push(...result.statuses.flatMap((status) => (status.error ? [status.error] : [])));
       // Synchronous markers precede completion microtasks and automatic recovery.
-      persistWorkerStops(state.currentNamesFile, stopped.stoppedNames);
+      persistWorkerStops(state.currentNamesFile, result.stoppedNames);
     });
     // Fallbacks are independent: a failed kill or ledger write must not skip other workers.
     if (errors.length) {
@@ -147,7 +151,26 @@ function stopAllSubagentWork(state: ExtensionState, ctx: ExtensionContext): void
       releaseCompletionDelivery(state, id, generation);
     }
     void restoreModelAfterResumeFailure(state, ctx);
+    attempt(() => reportStop(state, stopped));
     if (errors.length) ctx.ui.notify(`Failed to stop some subagent work: ${errors.join("; ")}`, "error");
-    else if (names.size) ctx.ui.notify(`Stopped ${names.size} subagent${names.size === 1 ? "" : "s"}.`, "info");
   }
+}
+
+/**
+ * Stopped workers report back only as hidden accounting, so tell the lead in its next context.
+ * The session is idle here; the message is appended without starting a run.
+ */
+function reportStop(state: ExtensionState, statuses: Array<{ name: string; status: string }>): void {
+  const list = (status: string) => statuses.filter((entry) => entry.status === status).map(({ name }) => name);
+  const stopped = list("stopped");
+  const canceled = list("canceled");
+  if (!stopped.length && !canceled.length) return;
+  const lines = ["The user pressed Escape and stopped subagent work. These workers are no longer running:"];
+  if (stopped.length) lines.push(`- stopped: ${stopped.join(", ")}`);
+  if (canceled.length) lines.push(`- canceled before starting: ${canceled.join(", ")}`);
+  lines.push("They will not report results. Use message_agent to resume a direct child if its work is still needed.");
+  state.pi.sendMessage(
+    { customType: SUBAGENT_MESSAGE_TYPE, content: lines.join("\n"), display: true, details: undefined },
+    { triggerTurn: false },
+  );
 }

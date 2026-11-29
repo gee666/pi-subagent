@@ -13532,15 +13532,17 @@ function stopAllSubagentWork(state, ctx) {
   });
   hasWork ||= names.size > 0;
   if (!hasWork && !errors.length) return;
+  let stopped = [...names].map((name) => ({ name, status: "stopped" }));
   try {
     state.pendingInteractiveResumePrompt = null;
     state.pendingResumePlans = [];
     clearSyntheticResumeState(state);
     attempt(() => {
       if (!names.size) return;
-      const stopped = stopBranches(state, [...names]);
-      errors.push(...stopped.statuses.flatMap((status) => status.error ? [status.error] : []));
-      persistWorkerStops(state.currentNamesFile, stopped.stoppedNames);
+      const result = stopBranches(state, [...names]);
+      stopped = result.statuses;
+      errors.push(...result.statuses.flatMap((status) => status.error ? [status.error] : []));
+      persistWorkerStops(state.currentNamesFile, result.stoppedNames);
     });
     if (errors.length) {
       for (const worker of state.activeSubagents.values()) attempt(() => worker.handle.kill?.());
@@ -13554,9 +13556,23 @@ function stopAllSubagentWork(state, ctx) {
       releaseCompletionDelivery(state, id, generation);
     }
     void restoreModelAfterResumeFailure(state, ctx);
+    attempt(() => reportStop(state, stopped));
     if (errors.length) ctx.ui.notify(`Failed to stop some subagent work: ${errors.join("; ")}`, "error");
-    else if (names.size) ctx.ui.notify(`Stopped ${names.size} subagent${names.size === 1 ? "" : "s"}.`, "info");
   }
+}
+function reportStop(state, statuses) {
+  const list = (status) => statuses.filter((entry) => entry.status === status).map(({ name }) => name);
+  const stopped = list("stopped");
+  const canceled = list("canceled");
+  if (!stopped.length && !canceled.length) return;
+  const lines = ["The user pressed Escape and stopped subagent work. These workers are no longer running:"];
+  if (stopped.length) lines.push(`- stopped: ${stopped.join(", ")}`);
+  if (canceled.length) lines.push(`- canceled before starting: ${canceled.join(", ")}`);
+  lines.push("They will not report results. Use message_agent to resume a direct child if its work is still needed.");
+  state.pi.sendMessage(
+    { customType: SUBAGENT_MESSAGE_TYPE, content: lines.join("\n"), display: true, details: void 0 },
+    { triggerTurn: false }
+  );
 }
 
 // extension/activity-widget.ts
