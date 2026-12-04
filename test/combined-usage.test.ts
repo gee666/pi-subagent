@@ -37,12 +37,14 @@ test("combined usage counts every billed parent entry, like Pi's own footer", ()
     { id: "c1", type: "compaction", usage: usage(50, 5, 0.5) },
     // Non-subagent tool-side usage (summaries).
     { id: "t1", type: "message", message: { role: "toolResult", toolName: "web_search", usage: usage(10, 1, 0.25) } },
+    // Model usage from another extension's pi.appendUsage() call.
+    { id: "x1", type: "usage", kind: "classifier", usage: usage(40, 4, 0.25) },
   ];
 
   const line = collectCombinedUsageStatusLine(makeCtx(entries));
   assert.ok(line, "expected a status line");
-  assert.match(line!, /\$3\.7500/);
-  assert.match(line!, /↑360/);
+  assert.match(line!, /\$4\.0000/);
+  assert.match(line!, /↑400/);
 });
 
 test("subagent cost is added once and never makes the combined total smaller", () => {

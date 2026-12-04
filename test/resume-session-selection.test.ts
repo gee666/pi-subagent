@@ -92,6 +92,7 @@ test("real SDK CLI selection opens private fork context across cwd changes and r
       selected.appendMessage({ role: 'assistant', content: [{ type: 'text', text: 'FIRST_RESUME_MARKER' }], timestamp: Date.now() });
       const next = await createSessionManager({ session: selected.getSessionFile() }, cwd, dir, SettingsManager.inMemory());
       console.log(JSON.stringify({ legacyUsers, file: selected.getSessionFile(), cwd: selected.getCwd(),
+        customDir: next.getCustomSessionDir(),
         initialContext, nextContext: next.buildSessionContext().messages }));
     `;
     const result = JSON.parse(
@@ -104,6 +105,7 @@ test("real SDK CLI selection opens private fork context across cwd changes and r
     );
     assert.equal(result.legacyUsers, 0, "reproduce --continue silently ignoring the fork's original cwd");
     assert.equal(result.file, forkFile);
+    assert.equal(result.customDir, forkDir, "worker resumes must keep the explicit session directory");
     assert.equal(result.cwd, originalCwd, "explicit resume preserves the worker's original workspace");
     assert.equal(target.cwd, result.cwd, "extension discovery and the actual CLI must resolve the same saved cwd");
     assert.equal(result.initialContext[0].content, "Initial private assignment");

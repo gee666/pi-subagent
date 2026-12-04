@@ -5342,7 +5342,7 @@ function collectCombinedUsageStatusLine(ctx, liveSummaries = [], requireSubagent
     for (const entry of newEntries) {
       if (!isRecord3(entry)) continue;
       if (entry.type === "custom" && entry.customType === "pi-subagent-names") identityEntries.push(entry);
-      if ((entry?.type === "branch_summary" || entry?.type === "compaction") && entry.usage) {
+      if (entry.type === "branch_summary" || entry.type === "compaction" || entry.type === "usage") {
         addRawUsage(entry.usage, false);
         continue;
       }

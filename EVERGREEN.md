@@ -108,3 +108,9 @@ Pi 1.7.0: tested with latest 1.7.0 SDK packages, including main-agent naming, ex
 Workers inherit the resolved `PI_CODING_AGENT_DIR` rather than forwarding raw `--agent-dir` across cwd changes.
 OSC 7577 command reporting and token removal are Pi-owned; workers resume directly through RPC.
 Pi's invalid `models.json` warnings arrive on stderr, which the worker runner already captures.
+
+Pi 1.8.0: worker CLI resumes already pair `--session` with the private `--session-dir`; the
+SDK selection test checks that Pi retains it as the custom directory. Initial and steering RPC
+prompts already specify `streamingBehavior: "steer"`; same-tick queuing and terminal-loss shutdown
+are Pi-owned. The combined usage footer includes Pi's standalone `usage` entries; the extension
+still accounts for its own workers through durable results rather than recording them twice.

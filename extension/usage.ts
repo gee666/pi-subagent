@@ -247,7 +247,7 @@ export function collectCombinedUsageStatusLine(
   if (persisted?.sessionFile !== sessionFile) persisted = undefined;
 
   if (!persisted || persisted.leafId !== leafId) {
-    // Match Pi session totals: include off-branch history, compactions, and tool usage.
+    // Match Pi session totals: include off-branch history and usage recorded outside messages.
     const allEntries: unknown[] =
       canReadEntries && typeof manager?.getEntries === "function"
         ? manager.getEntries()
@@ -282,7 +282,7 @@ export function collectCombinedUsageStatusLine(
     for (const entry of newEntries) {
       if (!isRecord(entry)) continue;
       if (entry.type === "custom" && entry.customType === "pi-subagent-names") identityEntries.push(entry);
-      if ((entry?.type === "branch_summary" || entry?.type === "compaction") && entry.usage) {
+      if (entry.type === "branch_summary" || entry.type === "compaction" || entry.type === "usage") {
         addRawUsage(entry.usage, false);
         continue;
       }
