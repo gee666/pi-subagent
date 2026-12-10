@@ -266,11 +266,13 @@ Children inherit the parent's CLI settings except arguments managed by the exten
 
 Forwarded unchanged:
 
-- `--provider`, `--api-key`, `--system-prompt`, `--session-dir`, `--models`
+- `--system-prompt`, `--session-dir`, `--models`
 - `--skill`, `--no-skills` / `-ns`
 - `--prompt-template`, `--no-prompt-templates` / `-np`
 - `--theme`, `--no-themes`, `--verbose`
 - Unknown flags, using heuristic value detection
+
+A new worker following the active model does not inherit an explicit `--provider` or its `--api-key` if the parent switched to another provider. Intelligence presets and named resumes use their own provider rules.
 
 Fallback values:
 

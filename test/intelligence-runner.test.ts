@@ -122,7 +122,7 @@ test("invalid, unavailable, and disabled choices fail without spawning; cancella
   assert.equal(cancelled.stopReason, "aborted");
 });
 
-test("selected providers remove inherited CLI credentials for separate and inline flags", () => {
+test("provider changes remove inherited CLI credentials for separate and inline flags", () => {
   for (const cli of [
     ["--provider", "old", "--api-key", "old-secret"],
     ["--provider=old", "--api-key=old-secret"],
@@ -131,19 +131,24 @@ test("selected providers remove inherited CLI credentials for separate and inlin
       process.argv = ["node", "pi", ...${JSON.stringify(cli)}, "--thinking", "low"];
       const { buildPiArgs } = await import("./runner/arguments.ts");
       const agent = ${JSON.stringify(agent)};
-      const original = buildPiArgs(agent, null, "task", undefined, false).args;
+      const original = buildPiArgs(agent, null, "task", undefined, false, "old/current").args;
+      const switched = buildPiArgs(agent, null, "task", undefined, false, "google-ai-ultra/gemini-4-hydrogen").args;
       const selected = buildPiArgs(agent, null, "task", undefined, true, "parent/current", false,
         { provider: "chosen", model: "model", thinking: "off" }).args;
-      console.log(JSON.stringify({ original, selected }));`;
-    const { original, selected } = JSON.parse(
+      console.log(JSON.stringify({ original, switched, selected }));`;
+    const { original, switched, selected } = JSON.parse(
       execFileSync(process.execPath, ["--import", "tsx/esm", "--input-type=module", "-e", code], {
         cwd: process.cwd(),
         timeout: 10000,
         encoding: "utf8",
       }),
-    ) as { original: string[]; selected: string[] };
+    ) as { original: string[]; switched: string[]; selected: string[] };
     assert.equal(flag(original, "--provider"), "old");
     assert.equal(flag(original, "--api-key"), "old-secret");
+    assert.equal(flag(switched, "--model"), "google-ai-ultra/gemini-4-hydrogen");
+    assert.equal(switched.includes("--provider"), false);
+    assert.equal(switched.includes("--api-key"), false);
+    assert.equal(switched.includes("old-secret"), false);
     assert.equal(flag(selected, "--provider"), "chosen");
     assert.equal(selected.filter((arg) => arg === "--provider").length, 1);
     assert.equal(selected.includes("--api-key"), false);

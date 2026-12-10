@@ -114,3 +114,7 @@ SDK selection test checks that Pi retains it as the custom directory. Initial an
 prompts already specify `streamingBehavior: "steer"`; same-tick queuing and terminal-loss shutdown
 are Pi-owned. The combined usage footer includes Pi's standalone `usage` entries; the extension
 still accounts for its own workers through durable results rather than recording them twice.
+
+Pi 1.9.0: model labels, fuzzy match ranking, and Google AI Ultra sign-in are Pi-owned. Presets
+and RPC model switches still use provider/model IDs. When a new worker follows a parent model
+on a different provider, it must not reuse the parent's startup `--provider` or its inline key.

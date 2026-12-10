@@ -280,8 +280,14 @@ export function buildPiArgs(
   // Named resumes can reuse CLI-only auth, but only for the explicitly matching provider.
   const keepResumeApiKey = !!resumeSettings && !!provider && provider === _inheritedCliArgs.explicitProvider;
   const blocked = keepResumeApiKey ? ["--provider"] : ["--provider", "--api-key"];
+  // A live parent model can change after startup. Do not constrain it to the old CLI provider
+  // or send that provider's inline credentials to the newly selected one.
+  const switchedProvider =
+    fallbackModelOverride &&
+    _inheritedCliArgs.explicitProvider &&
+    !fallbackModelOverride.toLowerCase().startsWith(`${_inheritedCliArgs.explicitProvider.toLowerCase()}/`);
   const proxyArgs =
-    selection || resumeSettings
+    selection || resumeSettings || switchedProvider
       ? _inheritedCliArgs.alwaysProxy.filter(
           (arg, index, args) => !blocked.includes(arg) && !blocked.includes(args[index - 1]),
         )

@@ -7377,7 +7377,8 @@ function buildPiArgs(agent, systemPromptPath, task, sessionDir, resumeSession, f
   const provider = resumeSettings?.provider ?? (resumeSettings?.model?.includes("/") ? resumeSettings.model.split("/", 1)[0] : selection?.provider);
   const keepResumeApiKey = !!resumeSettings && !!provider && provider === _inheritedCliArgs.explicitProvider;
   const blocked = keepResumeApiKey ? ["--provider"] : ["--provider", "--api-key"];
-  const proxyArgs = selection || resumeSettings ? _inheritedCliArgs.alwaysProxy.filter(
+  const switchedProvider = fallbackModelOverride && _inheritedCliArgs.explicitProvider && !fallbackModelOverride.toLowerCase().startsWith(`${_inheritedCliArgs.explicitProvider.toLowerCase()}/`);
+  const proxyArgs = selection || resumeSettings || switchedProvider ? _inheritedCliArgs.alwaysProxy.filter(
     (arg, index, args2) => !blocked.includes(arg) && !blocked.includes(args2[index - 1])
   ) : _inheritedCliArgs.alwaysProxy;
   const args = [
