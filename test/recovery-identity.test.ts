@@ -13,7 +13,8 @@ import { buildSubagentDetails, isSubagentDetails } from "../types.js";
 import { registerSubagentsTool } from "../extension/launch-tool.js";
 import { registerResumeProvider } from "../extension/provider.js";
 import { findRecoveryPlanIndex, getPreparedRecoveryPlan, prepareRecoveryArguments } from "../extension/schemas.js";
-import { createExtensionState } from "../extension/state.js";
+import { shutdownScheduler } from "../extension/scheduler.js";
+import { createExtensionState, type ExtensionState } from "../extension/state.js";
 import { RESUME_MODEL_ID, RESUME_PROVIDER } from "../shared.js";
 import { createExtensionHarness, hostDouble, model } from "./helpers/extension.js";
 import { makeResult } from "./helpers/results.js";
@@ -52,6 +53,7 @@ for (const [customTypesAvailable, hiddenIntelligence] of [
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(path.join(dir, "custom.md"), "---\nname: custom\ndescription: custom agent\n---\nCUSTOM ROLE.");
     }
+    let state: ExtensionState | undefined;
     try {
       let tool: ToolDefinition | undefined;
       let provider: Provider | undefined;
@@ -71,7 +73,7 @@ for (const [customTypesAvailable, hiddenIntelligence] of [
           if (typeof registered !== "string") provider = registered;
         },
       });
-      const state = createExtensionState(pi);
+      state = createExtensionState(pi);
       state.sessionActive = true;
       state.discoveredAgents = discoverAgents(f.project, "both").agents;
       state.currentSubagentSessionRoot = path.join(f.root, "sessions");
@@ -209,6 +211,7 @@ for (const [customTypesAvailable, hiddenIntelligence] of [
         );
       }
     } finally {
+      if (state) await shutdownScheduler(state);
       f.close();
     }
   });

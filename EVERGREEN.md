@@ -118,3 +118,9 @@ still accounts for its own workers through durable results rather than recording
 Pi 1.9.0: model labels, fuzzy match ranking, and Google AI Ultra sign-in are Pi-owned. Presets
 and RPC model switches still use provider/model IDs. When a new worker follows a parent model
 on a different provider, it must not reuse the parent's startup `--provider` or its inline key.
+
+Pi 1.9.1: the extension appends to Pi's system prompt, leaving Pi's per-model section intact.
+Radius defaults are Pi-owned; any explicit `balanced` preset must be migrated by its owner.
+Framed Unicode redraws and MCP shutdown are Pi-owned; worker RPC exit still bounds inherited pipe cleanup.
+Budget/recovery fixtures shut down their brokers before deleting mailboxes, and fresh budget processes
+share the TypeScript transform cache without sharing in-memory budget limits.

@@ -62,7 +62,7 @@ function freshProcess(root: SubagentBudget, body: string): unknown {
     ${body}
   `,
       ],
-      { encoding: "utf8", timeout: 15_000, env: { ...process.env, TMPDIR: path.dirname(root.directory) } },
+      { encoding: "utf8", timeout: 15_000 },
     ),
   );
 }

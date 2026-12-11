@@ -65,7 +65,7 @@ async function withSetup(
   try {
     await run(dir, log, parent);
   } finally {
-    parent.close();
+    await parent.close();
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
@@ -100,6 +100,9 @@ async function harness(dir: string, id: string, budget?: SubagentBudget, entries
     tool: host.tool,
     ctx,
     entries: saved,
+    async [Symbol.asyncDispose]() {
+      await host.emit("session_shutdown", {}, ctx);
+    },
     call: (name: string, id: string, args: unknown) => host.callAndWait(name, id, args, ctx),
     async prompt(): Promise<string> {
       const results = await host.emit("before_agent_start", { systemPrompt: "base" }, ctx);
@@ -143,7 +146,7 @@ function lastCall(log: string) {
 describe("budget tool integration", () => {
   test("resume guidance does not impose follow-up size or cost restrictions", async () => {
     await withSetup(async (dir) => {
-      const root = await harness(dir, "root");
+      await using root = await harness(dir, "root");
       const description = root.tool("message_agent").description;
       assert.match(
         description,
@@ -161,7 +164,7 @@ describe("budget tool integration", () => {
   test("hides large main-agent allowances but shows small and delegated allowances", async () => {
     await withSetup(async (dir) => {
       process.env.PI_SUBAGENT_MAX_TOTAL_AGENTS = "1000";
-      const main = await harness(dir, "main");
+      await using main = await harness(dir, "main");
       assert.doesNotMatch(await main.prompt(), /\b1000\b/);
       const rejected = await main.call("subagents", "too-large", { tasks: [task(1000)] });
       assert.equal(rejected.isError, true);
@@ -169,18 +172,18 @@ describe("budget tool integration", () => {
       const budget = persistedBudget(main.entries);
       assert.equal(readBudget(budget).remaining, 1000);
       process.env.PI_SUBAGENT_DEPTH = "1";
-      const child = await harness(dir, "child", budget);
+      await using child = await harness(dir, "child", budget);
       assert.match(await child.prompt(), /launch at most 1000 more/);
       process.env.PI_SUBAGENT_DEPTH = "0";
       process.env.PI_SUBAGENT_MAX_TOTAL_AGENTS = "29";
-      const small = await harness(dir, "small");
+      await using small = await harness(dir, "small");
       assert.match(await small.prompt(), /launch at most 29 more/);
     });
   });
 
   test("requires an allowance and rejects an oversized batch before starting or naming workers", async () => {
     await withSetup(async (dir, log) => {
-      const h = await harness(dir, "root");
+      await using h = await harness(dir, "root");
       // Main agents get the shared task fields plus an optional worker cwd.
       const schema = JSON.parse(JSON.stringify(h.tool("subagents").parameters)).properties.tasks.items;
       const shared = Object.keys(SubagentParams.properties.tasks.items.properties);
@@ -213,7 +216,7 @@ describe("budget tool integration", () => {
 
   test("preserves branch budgets through nested calls, owned resumes, foreign-owner rejection, and reloads", async () => {
     await withSetup(async (dir, log, parent) => {
-      const root = await harness(dir, "root");
+      await using root = await harness(dir, "root");
       const result = await root.call("subagents", "first", { tasks: [task(2), task(1)] });
       assert.notEqual(result.isError, true, JSON.stringify(result.content));
       const [a, b] = result.details.results;
@@ -239,7 +242,7 @@ describe("budget tool integration", () => {
 
       process.env.PI_SUBAGENT_DEPTH = "1";
       process.env.PI_SUBAGENT_BUDGET_DIR = a.budget.directory;
-      const branch = await harness(dir, "branch");
+      await using branch = await harness(dir, "branch");
       process.env.PI_SUBAGENT_BUDGET_DIR = "";
       assert.deepEqual(findPersistedBudget(branch.entries), a.budget);
       const tooLarge = await branch.call("subagents", "too-large", { tasks: [task(2)] });
@@ -277,7 +280,7 @@ describe("budget tool integration", () => {
       assert.equal(readBudget(b.budget).remaining, 1);
 
       process.env.PI_SUBAGENT_MAX_TOTAL_AGENTS = "500";
-      const reloaded = await harness(dir, "new-session-id", undefined, [...root.entries]);
+      await using reloaded = await harness(dir, "new-session-id", undefined, [...root.entries]);
       const denied = await reloaded.call("subagents", "another", { tasks: [task(0)] });
       assert.equal(denied.isError, true);
       assert.match(denied.content[0].text, /has 0 slots left/);
@@ -287,7 +290,7 @@ describe("budget tool integration", () => {
 
   test("optional resume overrides persist, preserve unique names, and reject unaffordable increases", async () => {
     await withSetup(async (dir, log) => {
-      const root = await harness(dir, "root");
+      await using root = await harness(dir, "root");
       const result = await root.call("subagents", "first", { tasks: [task(1)] });
       const worker = result.details.results[0];
       assert.ok(worker.budget && worker.name);
@@ -325,7 +328,7 @@ describe("budget tool integration", () => {
       );
       assert.equal(calls(log).length, before);
       assert.equal(Object.keys(readNamesRegistry(path.join(dir, "names.json")).agents).length, 1);
-      const reloaded = await harness(dir, "reloaded", undefined, [...root.entries]);
+      await using reloaded = await harness(dir, "reloaded", undefined, [...root.entries]);
       const continued = await reloaded.call("message_agent", "after-reload", {
         name: worker.name,
         message: "continue",
@@ -338,7 +341,7 @@ describe("budget tool integration", () => {
   test("budgets apply to named workers even when new launches are exhausted", async () => {
     await withSetup(async (dir, log) => {
       process.env.PI_SUBAGENT_MAX_TOTAL_AGENTS = "1";
-      const h = await harness(dir, "root");
+      await using h = await harness(dir, "root");
       assert.ok(h.tools.has("message_agent"));
       const result = await h.call("subagents", "one", { tasks: [task(0)] });
       assert.notEqual(result.isError, true, JSON.stringify(result.content));

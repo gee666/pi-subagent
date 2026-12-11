@@ -10,6 +10,7 @@ import { allocateSubagentNames } from "../names.js";
 import { buildSubagentSessionDir, type ResumableSubagentCall } from "../resume.js";
 import { buildSubagentDetails, isSubagentDetails, type SingleResult } from "../types.js";
 import { registerSubagentsTool } from "../extension/launch-tool.js";
+import { shutdownScheduler } from "../extension/scheduler.js";
 import { createExtensionState } from "../extension/state.js";
 import { createExtensionHarness, hostDouble } from "./helpers/extension.js";
 import { makeResult } from "./helpers/results.js";
@@ -38,19 +39,19 @@ test("subset recovery keeps original grants and slot session dirs, also when rec
   `,
   );
   f.write(f.agent, { runner: { command: process.execPath, argsPrefix: [script] }, agents: { confirmProject: false } });
+  let tool: ToolDefinition | undefined;
+  const completions: SingleResult[] = [];
+  const pi = hostDouble<ExtensionAPI>({
+    getFlag: () => undefined,
+    sendMessage(message) {
+      if (isSubagentDetails(message.details)) completions.push(...message.details.results);
+    },
+    registerTool(registered) {
+      tool = registered as unknown as ToolDefinition;
+    },
+  });
+  const state = createExtensionState(pi);
   try {
-    let tool: ToolDefinition | undefined;
-    const completions: SingleResult[] = [];
-    const pi = hostDouble<ExtensionAPI>({
-      getFlag: () => undefined,
-      sendMessage(message) {
-        if (isSubagentDetails(message.details)) completions.push(...message.details.results);
-      },
-      registerTool(registered) {
-        tool = registered as unknown as ToolDefinition;
-      },
-    });
-    const state = createExtensionState(pi);
     state.sessionActive = true;
     state.discoveredAgents = discoverAgents(f.project, "both").agents;
     state.currentSessionId = "parent";
@@ -147,6 +148,7 @@ test("subset recovery keeps original grants and slot session dirs, also when rec
       .sort();
     assert.deepEqual(sessions, [slotDir(1), slotDir(2), slotDir(2)].sort());
   } finally {
+    await shutdownScheduler(state);
     f.close();
   }
 });
