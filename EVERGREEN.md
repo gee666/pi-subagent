@@ -44,7 +44,7 @@ Broker persistence, process identity, FIFO admission, parking, cancellation, and
 Saved branch selection, custom-message formats, owner tokens, and budget ledgers govern safe recovery.
 Named resumes recover the explicit provider from session entries; provider IDs may contain slashes.
 Resource discovery/trust and CLI forwarding can change between Pi releases; filtering must fail closed.
-Real model tests require credentials, network access, and tool-following; terminal themes need manual checks.
+Real model tests require credentials, available provider quota, network access, and tool-following; terminal themes need manual checks.
 
 ## Tests
 `npm run test:evergreen` refreshes latest SDK packages, typechecks, runs all unit/integration tests,
@@ -124,3 +124,9 @@ Radius defaults are Pi-owned; any explicit `balanced` preset must be migrated by
 Framed Unicode redraws and MCP shutdown are Pi-owned; worker RPC exit still bounds inherited pipe cleanup.
 Budget/recovery fixtures shut down their brokers before deleting mailboxes, and fresh budget processes
 share the TypeScript transform cache without sharing in-memory budget limits.
+
+Pi 1.10.0: `prompt-model-sdk.test.ts` verifies that the extension's full prompt return retains Pi's
+refreshed model section after a switch. Pi clamps thinking to the model's available levels (Astra
+has no `off`; llama.cpp can report levels from its chat template), and the extension reads the
+effective level from session records. The live delegation test reports provider errors before
+checking tool calls; after Codex Luna hit quota, the test passed using Codex GPT-6.2 Sol.

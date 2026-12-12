@@ -39,6 +39,11 @@ function runPi(args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<Rec
           .filter(Boolean)
           .map((line) => record(JSON.parse(line)));
         assert.ok(!events.some((event) => event.type === "extension_error"), stderr);
+        for (const event of events) {
+          if (event.type !== "message_end") continue;
+          const message = record(event.message);
+          assert.notEqual(message.stopReason, "error", `${message.provider}/${message.model}: ${message.errorMessage}`);
+        }
         resolve(events);
       } catch (error) {
         reject(error);
