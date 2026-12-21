@@ -27,7 +27,9 @@ test("every user setting maps to its env counterpart with typed JSON and env pri
             ? []
             : type === "confirmation"
               ? "session"
-              : "some value";
+              : type === "shellfox"
+                ? "required"
+                : "some value";
   }
   const settings = readSettings(config, "test");
   assert.equal(Object.keys(settings).length, SETTING_DEFINITIONS.length);
@@ -41,7 +43,9 @@ test("every user setting maps to its env counterpart with typed JSON and env pri
             ? "[]"
             : type === "confirmation"
               ? "session"
-              : "some value";
+              : type === "shellfox"
+                ? "required"
+                : "some value";
     assert.equal(configuredEnv(env, settings, {}), encoded, env);
     assert.equal(configuredEnv(env, settings, { [env]: "env" }), "env", env);
     assert.equal(configuredEnv(env, settings, { [env]: "" }), "", env);

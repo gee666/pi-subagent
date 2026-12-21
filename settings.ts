@@ -1,6 +1,18 @@
 import { configPaths, readConfig } from "./storage/config-files.js";
 
-type SettingType = "boolean" | "integer" | "string" | "list" | "confirmation";
+type SettingType = "boolean" | "integer" | "string" | "list" | "confirmation" | "shellfox";
+
+export const SHELLFOX_MODES = ["auto", "off", "required"] as const;
+export type ShellfoxMode = (typeof SHELLFOX_MODES)[number];
+
+export function isShellfoxMode(value: unknown): value is ShellfoxMode {
+  return SHELLFOX_MODES.some((mode) => value === mode);
+}
+
+export function shellfoxMode(settings?: SubagentSettings): ShellfoxMode {
+  const value = configuredEnv("PI_SUBAGENT_SHELLFOX", settings);
+  return isShellfoxMode(value) ? value : "auto";
+}
 
 /** JSON paths and environment counterparts. Runtime metadata is deliberately absent. */
 export const SETTING_DEFINITIONS = [
@@ -15,6 +27,7 @@ export const SETTING_DEFINITIONS = [
   ["resume", "disableAuto", "PI_SUBAGENT_DISABLE_RESUME", "boolean"],
   ["models", "intelligence", "PI_SUBAGENT_INTELLIGENCE", "boolean"],
   ["models", "fallback", "PI_SUBAGENT_FALLBACK_MODEL", "string"],
+  ["runner", "shellfox", "PI_SUBAGENT_SHELLFOX", "shellfox"],
   ["runner", "startupTimeoutMs", "PI_SUBAGENT_STARTUP_TIMEOUT", "integer"],
   ["runner", "startupRetries", "PI_SUBAGENT_STARTUP_RETRIES", "integer"],
   ["runner", "command", "PI_SUBAGENT_PI_COMMAND", "string"],
@@ -43,6 +56,7 @@ function encode(value: unknown, type: SettingType): string | undefined {
   if (type === "integer" && typeof value === "number" && Number.isSafeInteger(value) && value >= 0)
     return String(value);
   if (type === "string" && typeof value === "string" && value.trim()) return value;
+  if (type === "shellfox" && isShellfoxMode(value)) return value;
   if (type === "confirmation") {
     if (typeof value === "boolean") return String(value);
     if (typeof value === "string" && ["ask", "never", "session"].includes(value)) return value;

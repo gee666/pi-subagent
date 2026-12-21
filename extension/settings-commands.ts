@@ -1,7 +1,7 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { loadPiSubagentsConfig } from "../config.js";
 import { clearSessionBudgetLimit, readBudget, setSessionBudgetLimit } from "../budget.js";
-import { configuredEnv, withSessionSettings, type SettingEnv } from "../settings.js";
+import { configuredEnv, SHELLFOX_MODES, shellfoxMode, withSessionSettings, type SettingEnv } from "../settings.js";
 import { DEFAULT_MAX_TASKS_PER_CALL, parseNonNegativeInt } from "../shared.js";
 import { saveSubagentSettings } from "../storage/save-settings.js";
 import { subagentDisabled } from "../runner/extension-policy.js";
@@ -17,13 +17,25 @@ type Control = {
   env: SettingEnv;
   description: string;
   defaultValue: string;
-  choices?: string[];
+  choices?: readonly string[];
   choiceHints?: Record<string, string>;
   inverted?: boolean;
   positive?: boolean;
 };
 
 export const SESSION_CONTROLS: Control[] = [
+  {
+    name: "shellfox",
+    env: "PI_SUBAGENT_SHELLFOX",
+    description: "Choose how new workers use Shellfox tabs",
+    choices: SHELLFOX_MODES,
+    choiceHints: {
+      auto: "Open a tab when available, otherwise run in the background",
+      off: "Run workers in the background without Shellfox",
+      required: "Fail the launch if a tab cannot be opened",
+    },
+    defaultValue: "auto",
+  },
   {
     name: "max-total",
     env: "PI_SUBAGENT_MAX_TOTAL_AGENTS",
@@ -92,11 +104,19 @@ export const SESSION_CONTROLS: Control[] = [
 ];
 
 function valueFor(state: ExtensionState, control: Control): string {
+  if (control.name === "shellfox") return shellfoxMode(state.settings);
   let value = configuredEnv(control.env, state.settings) ?? control.defaultValue;
   if (control.name === "max-total" && state.currentBudget) value = String(readBudget(state.currentBudget).limit);
   if (control.name === "max-depth") value = String(state.maxDepth);
   if (control.name === "prevent-cycles") value = String(state.preventCycles);
-  if (control.name === "max-concurency") value = String(schedulerFor(state).concurrency);
+  if (control.name === "max-concurency") {
+    if (
+      process.env.PI_SUBAGENT_INTERACTIVE === "1" &&
+      (!state.currentDepth || !process.env.PI_SUBAGENT_CONCURRENCY_DIR)
+    )
+      return value;
+    value = String(schedulerFor(state).concurrency);
+  }
   if (control.choices?.includes("on")) {
     const enabled = value === "true" || value === "1";
     return enabled !== !!control.inverted ? "on" : "off";
@@ -141,7 +161,7 @@ function applySettings(state: ExtensionState, ctx: ExtensionCommandContext): voi
 }
 
 function editable(state: ExtensionState, ctx: ExtensionCommandContext): boolean {
-  if (state.currentDepth > 0) {
+  if (state.currentDepth > 0 || process.env.PI_SUBAGENT_INTERACTIVE === "1") {
     ctx.ui.notify("Change session settings in the main session, not in a child with an inherited grant.", "warning");
     return false;
   }
@@ -150,11 +170,12 @@ function editable(state: ExtensionState, ctx: ExtensionCommandContext): boolean 
 
 export function registerSettingsCommands(state: ExtensionState): void {
   if (typeof state.pi.registerCommand !== "function") return;
+  const readOnly = process.env.PI_SUBAGENT_INTERACTIVE === "1";
   state.pi.on("session_shutdown", () => {
     if (state.currentBudget) clearSessionBudgetLimit(state.currentBudget);
     state.sessionSettings = {};
   });
-  for (const enabled of [true, false]) {
+  for (const enabled of readOnly ? [] : [true, false]) {
     state.pi.registerCommand(`subagent:${enabled ? "enable" : "disable"}`, {
       description: enabled
         ? "Allow new worker launches and resumes for this session"
@@ -176,13 +197,16 @@ export function registerSettingsCommands(state: ExtensionState): void {
   }
   for (const control of SESSION_CONTROLS) {
     state.pi.registerCommand(`subagent:${control.name}`, {
-      description: `${control.description}. Session only; omit the value for help`,
-      getArgumentCompletions: control.choices
-        ? (prefix) =>
-            control
-              .choices!.filter((value) => value.startsWith(prefix))
-              .map((value) => ({ value, label: value, description: control.choiceHints?.[value] }))
-        : undefined,
+      description: readOnly
+        ? `Show ${control.name} (read-only)`
+        : `${control.description}. Session only; omit the value for help`,
+      getArgumentCompletions:
+        !readOnly && control.choices
+          ? (prefix) =>
+              control
+                .choices!.filter((value) => value.startsWith(prefix))
+                .map((value) => ({ value, label: value, description: control.choiceHints?.[value] }))
+          : undefined,
       handler: async (args, ctx) => {
         try {
           const raw = args.trim();
@@ -192,7 +216,9 @@ export function registerSettingsCommands(state: ExtensionState): void {
                 `${control.name}: ${valueFor(state, control)}`,
                 control.description,
                 ...Object.entries(control.choiceHints ?? {}).map(([value, hint]) => `${value}: ${hint}`),
-                `Use /subagent:${control.name} ${control.choices?.join("|") ?? "<number>"}. Changes apply only to this session.`,
+                readOnly
+                  ? "Only the main session can change this setting."
+                  : `Use /subagent:${control.name} ${control.choices?.join("|") ?? "<number>"}. Changes apply only to this session.`,
               ].join("\n"),
               "info",
             );
@@ -209,7 +235,7 @@ export function registerSettingsCommands(state: ExtensionState): void {
           if (control.name === "max-total" && state.currentBudget)
             setSessionBudgetLimit(state.currentBudget, Number(value));
           state.sessionSettings = { ...state.sessionSettings, [control.env]: value };
-          if (liveLimit) {
+          if (liveLimit || control.name === "shellfox") {
             state.settings = withSessionSettings(state.settings ?? {}, state.sessionSettings);
             if (control.name === "max-concurency") schedulerFor(state);
           } else applySettings(state, ctx);
@@ -226,13 +252,14 @@ export function registerSettingsCommands(state: ExtensionState): void {
       try {
         ctx.ui.notify(
           [
-            `Subagents: ${state.disabled ? "disabled" : "enabled"}. Changes are session-only.`,
-            "/subagent:enable | /subagent:disable",
-            ...SESSION_CONTROLS.map(
-              (control) =>
-                `/subagent:${control.name} ${control.choices?.join("|") ?? "<number>"} = ${valueFor(state, control)}\n  ${control.description}`,
+            `Subagents: ${state.disabled ? "disabled" : "enabled"}. ${readOnly ? "Read-only. Change settings in the main session." : "Changes are session-only."}`,
+            ...(readOnly ? [] : ["/subagent:enable | /subagent:disable"]),
+            ...SESSION_CONTROLS.map((control) =>
+              readOnly
+                ? `/subagent:${control.name} = ${valueFor(state, control)}`
+                : `/subagent:${control.name} ${control.choices?.join("|") ?? "<number>"} = ${valueFor(state, control)}\n  ${control.description}`,
             ),
-            "/subagent:save-settings [project|global] saves only command overrides.",
+            ...(readOnly ? [] : ["/subagent:save-settings [project|global] saves only command overrides."]),
           ].join("\n"),
           "info",
         );
@@ -241,6 +268,7 @@ export function registerSettingsCommands(state: ExtensionState): void {
       }
     },
   });
+  if (readOnly) return;
   state.pi.registerCommand("subagent:save-settings", {
     description: "Keep your session changes for future chats; choose this project or all projects",
     getArgumentCompletions: (prefix) =>

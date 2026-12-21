@@ -1,11 +1,12 @@
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { SETTING_DEFINITIONS, type SubagentSettings } from "../settings.js";
+import { isShellfoxMode, SETTING_DEFINITIONS, type SubagentSettings } from "../settings.js";
 import { findProjectConfig, PI_SUBAGENT_CONFIG_FILE, PI_SUBAGENTS_CONFIG_FILE } from "./config-files.js";
 import { isRecord } from "./values.js";
 
 function decode(value: string, type: (typeof SETTING_DEFINITIONS)[number][3]): unknown {
+  if (type === "shellfox" && isShellfoxMode(value)) return value;
   if (type === "string" && value.trim()) return value;
   if (type === "confirmation" && ["ask", "never", "session"].includes(value)) return value;
   if ((type === "boolean" || type === "confirmation") && ["true", "false"].includes(value)) return value === "true";

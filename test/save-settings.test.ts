@@ -25,7 +25,9 @@ test("global save round-trips every definition as typed JSON without mutating in
               ? ["one,two", "space path", ""]
               : type === "confirmation"
                 ? "session"
-                : "some value";
+                : type === "shellfox"
+                  ? "required"
+                  : "some value";
     }
     const settings = Object.freeze(readSettings(config, "fixture"));
     const env = { ...process.env };
