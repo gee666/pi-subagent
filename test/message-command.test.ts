@@ -77,6 +77,7 @@ test("/message_subagent is registered by the extension entry point", () => {
   subagentExtension(
     hostDouble<ExtensionAPI>({
       registerFlag() {},
+      registerMessageRenderer() {},
       registerShortcut() {},
       getFlag: () => undefined,
       events: createEventBus(),

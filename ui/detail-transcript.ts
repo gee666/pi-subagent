@@ -3,10 +3,25 @@ import { sessionFilesIn, readSessionEntries } from "./session.js";
 import { SUBAGENT_INTELLIGENCE_CUSTOM_TYPE } from "../intelligence.js";
 export { sessionFilesIn, readSessionMessages } from "./session.js";
 import type { NamesRegistry, SubagentNameRecord } from "../names.js";
-import { isSubagentDetails, isSubagentLaunchToolName, RESUME_SUBAGENTS_TOOL_NAME } from "../types.js";
+import { sessionEntryMessage } from "../storage/session-entries.js";
+import {
+  EXTERNAL_AGENT_MESSAGE_TYPE,
+  LEAD_MESSAGE_TYPE,
+  SUBAGENT_MESSAGE_TYPE,
+  isSubagentDetails,
+  isSubagentLaunchToolName,
+  RESUME_SUBAGENTS_TOOL_NAME,
+} from "../types.js";
 import type { DetailBlock, DetailUsage, DetailEvent, SubagentDetail } from "./detail-model.js";
 import { reconcileTranscriptChildren } from "./detail-async.js";
 import { asRecord, shortenPath } from "./value.js";
+
+const agentLabels = new Map([
+  [SUBAGENT_MESSAGE_TYPE, "SUBAGENT"],
+  [EXTERNAL_AGENT_MESSAGE_TYPE, "EXTERNAL"],
+  [LEAD_MESSAGE_TYPE, "LEAD"],
+]);
+
 function textOf(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -86,12 +101,11 @@ export function parseTranscriptMessages(messages: unknown[]): ParsedTranscript {
   let model: string | undefined;
   let thinkingLevel: string | undefined;
   const pendingTools = new Map<string, { block: DetailBlock; event: Extract<DetailEvent, { type: "tool" }> }>();
-  const asyncTranscript = reconcileTranscriptChildren(
-    messages.map((entry) => {
-      const wrapper = asRecord(entry);
-      return asRecord(wrapper.message ?? wrapper);
-    }),
-  );
+  const history = messages.map((entry) => {
+    const wrapper = asRecord(entry);
+    return wrapper.type === "custom_message" ? (sessionEntryMessage(wrapper) ?? wrapper) : wrapper;
+  });
+  const asyncTranscript = reconcileTranscriptChildren(history.map((wrapper) => asRecord(wrapper.message ?? wrapper)));
   const observedModels = new Set<DetailBlock>();
   let pendingIntelligence: string | undefined;
 
@@ -102,8 +116,7 @@ export function parseTranscriptMessages(messages: unknown[]): ParsedTranscript {
     return blocks[blocks.length - 1];
   };
 
-  for (const entry of messages) {
-    const wrapper = asRecord(entry);
+  for (const wrapper of history) {
     if (wrapper.type === "custom" && wrapper.customType === SUBAGENT_INTELLIGENCE_CUSTOM_TYPE) {
       const value = asRecord(wrapper.data).intelligence;
       if (value === null || typeof value === "string") pendingIntelligence = value || undefined;
@@ -127,9 +140,11 @@ export function parseTranscriptMessages(messages: unknown[]): ParsedTranscript {
     const role = message.role;
 
     if (role === "custom") {
-      if (message.customType === "subagent_message") {
+      if (message.display === false) continue;
+      const label = typeof message.customType === "string" && agentLabels.get(message.customType);
+      if (label) {
         const text = textOf(message.content).trim();
-        if (text) currentBlock().events.push({ type: "message", label: "SUBAGENT", text, at });
+        if (text) currentBlock().events.push({ type: "message", label, text, at });
         continue;
       }
       const event = asyncTranscript.completion(message, textOf(message.content).trim(), at);
