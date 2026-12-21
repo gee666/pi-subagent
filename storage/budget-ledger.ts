@@ -1,6 +1,6 @@
-import * as fs from "node:fs";
 import * as path from "node:path";
-import { randomUUID } from "node:crypto";
+import * as fs from "node:fs";
+import { publishRevision, readRevision } from "./revision.js";
 import { isRecord } from "./values.js";
 import {
   isBudgetAmount,
@@ -97,9 +97,7 @@ export function latestState(budget: SubagentBudget): { revision: number; state: 
       if (match) revision = Math.max(revision, Number(match[1]));
     }
     if (!isBudgetAmount(revision)) throw new Error("no committed budget state");
-    const state = decodeState(
-      JSON.parse(fs.readFileSync(path.join(budget.directory, `state-${revision}.json`), "utf8")),
-    );
+    const state = decodeState(readRevision(budget.directory, revision));
     return { revision, state };
   } catch (error) {
     throw new SubagentBudgetError(
@@ -108,30 +106,6 @@ export function latestState(budget: SubagentBudget): { revision: number; state: 
   }
 }
 
-/**
- * Publish immutable revisions by atomic hard link. Only one competing writer
- * wins; others retry. Old revisions must remain to prevent an ABA race.
- */
 export function commit(budget: SubagentBudget, revision: number, state: BudgetState): boolean {
-  const temporaryDirectory = path.join(budget.directory, "tmp");
-  fs.mkdirSync(temporaryDirectory, { recursive: true });
-  const candidate = path.join(temporaryDirectory, `${process.pid}-${randomUUID()}.json`);
-  const fd = fs.openSync(candidate, "wx", 0o600);
-  try {
-    try {
-      fs.writeFileSync(fd, JSON.stringify(state));
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
-    }
-    try {
-      fs.linkSync(candidate, path.join(budget.directory, `state-${revision}.json`));
-      return true;
-    } catch (error) {
-      if (isRecord(error) && error.code === "EEXIST") return false;
-      throw error;
-    }
-  } finally {
-    fs.rmSync(candidate, { force: true });
-  }
+  return publishRevision(budget.directory, revision, state);
 }
