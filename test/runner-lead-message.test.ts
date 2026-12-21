@@ -4,7 +4,7 @@ import { runAttempt } from "../runner/attempt.js";
 import type { AttemptState } from "../runner/attempt-state.js";
 import type { RunAgentOptions } from "../runner/options.js";
 import { createProtocolHandler } from "../runner/protocol.js";
-import { encodeLeadMessage, LEAD_MESSAGE_EVENT_TYPE, LEAD_MESSAGE_STDERR_PREFIX } from "../runner/lead-message.js";
+import { encodeLeadMessage, LEAD_MESSAGE_EVENT_TYPE } from "../runner/lead-message.js";
 import { makeRunningResult } from "./helpers/results.js";
 
 function options(code: string, onLeadMessage?: RunAgentOptions["onLeadMessage"]): RunAgentOptions {
@@ -58,7 +58,7 @@ function notification(message: unknown): string {
   return JSON.stringify({ type: LEAD_MESSAGE_EVENT_TYPE, message });
 }
 
-test("protocol intercepts stdout notifications without transcript, progress, or startup side effects", async () => {
+test("protocol intercepts channel notifications without transcript, progress, or startup side effects", async () => {
   const messages: string[] = [];
   const p = protocol((message) => {
     messages.push(message);
@@ -97,53 +97,49 @@ test("notification callback throws and rejections do not break child stream hand
   }
 });
 
-test(
-  "stderr notifications survive split UTF-8, CRLF, and an unterminated final record",
-  { timeout: 10000 },
-  async () => {
-    const message = "first 😀 終\nwith newline";
-    const rawEvent = notification("ordinary stderr JSON, not a notification");
-    const malformed = LEAD_MESSAGE_STDERR_PREFIX + "not JSON";
-    const code = `
+test("worker notifications survive split UTF-8 and CRLF without trusting stderr", { timeout: 10000 }, async () => {
+  const message = "first 😀 終\nwith newline";
+  const rawEvent = notification("ordinary stderr JSON, not a notification");
+  const malformed = "[pi-subagent:lead-message] " + notification("ignore this");
+  const code = `
     process.stdin.once("data", async () => {
       process.stdout.write(JSON.stringify({type: "turn_start"}) + "\\n");
       process.stderr.write("diagnostic without LF");
       const wire = Buffer.from(${JSON.stringify(encodeLeadMessage(message).replace(/\n$/, "\r\n"))});
       const split = wire.indexOf(Buffer.from("😀")) + 1;
-      process.stderr.write(wire.subarray(0, split));
+      process.stdout.write(wire.subarray(0, split));
       await new Promise(resolve => setTimeout(resolve, 25));
-      process.stderr.write(wire.subarray(split));
+      process.stdout.write(wire.subarray(split));
       process.stderr.write(${JSON.stringify(malformed + "\n" + rawEvent + "\n")});
-      process.stderr.end(${JSON.stringify(encodeLeadMessage("last message").trim())}, () => {
+      process.stdout.write(${JSON.stringify(encodeLeadMessage("last message"))}, () => {
         process.stdout.write(JSON.stringify({type: "agent_settled"}) + "\\n");
       });
     });
   `;
-    const messages: string[] = [];
-    const result = makeRunningResult();
-    const outcome = await runAttempt(
-      options(code, (message) => {
-        messages.push(message);
-      }),
-      result,
-      [],
-      "test",
-      0,
-      () => {},
-    );
-    assert.equal(outcome.exitCode, 0, result.stderr);
-    assert.deepEqual(messages, [message, "last message"]);
-    assert.equal(result.stderr, `diagnostic without LF\n${malformed}\n${rawEvent}\n`);
-    assert.deepEqual(result.messages, []);
-  },
-);
+  const messages: string[] = [];
+  const result = makeRunningResult();
+  const outcome = await runAttempt(
+    options(code, (message) => {
+      messages.push(message);
+    }),
+    result,
+    [],
+    "test",
+    0,
+    () => {},
+  );
+  assert.equal(outcome.exitCode, 0, result.stderr);
+  assert.deepEqual(messages, [message, "last message"]);
+  assert.equal(result.stderr, `diagnostic without LF${malformed}\n${rawEvent}\n`);
+  assert.deepEqual(result.messages, []);
+});
 
 test("real child tool sends without waiting for the lead callback to finish", { timeout: 90000 }, async () => {
   const toolUrl = new URL("../extension/lead-message-tool.ts", import.meta.url).href;
   const code = `
     process.stdin.once("data", async () => {
       const {createLeadMessageTool} = await import(${JSON.stringify(toolUrl)});
-      const tool = createLeadMessageTool();
+      const tool = createLeadMessageTool({workerOutput:process.stdout});
       await tool.execute("one", {message: "found the bug"}, undefined, undefined, {});
       await tool.execute("two", {message: "still working"}, undefined, undefined, {});
       process.stdout.write(JSON.stringify({type: "message_end", message: {role: "assistant", content: "done", stopReason: "stop"}}) + "\\n");
@@ -175,7 +171,7 @@ test("real child tool sends without waiting for the lead callback to finish", { 
 test("notifications are safely consumed when the caller omits the callback", { timeout: 10000 }, async () => {
   const code = `
     process.stdin.once("data", () => {
-      process.stderr.write(${JSON.stringify(encodeLeadMessage("no listener"))});
+      process.stdout.write(${JSON.stringify(encodeLeadMessage("no listener"))});
       process.stdout.write(JSON.stringify({type: "agent_settled"}) + "\\n");
     });
   `;

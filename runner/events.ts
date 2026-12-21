@@ -20,18 +20,13 @@ const SEMANTIC_EVENT_TYPES = new Set([
 ]);
 
 /** Unknown and malformed JSONL records must not interrupt the child stream. */
-export function parseRpcEvent(line: string): Record<string, unknown> | undefined {
+export function parseWorkerEvent(line: string): Record<string, unknown> | undefined {
   try {
     const value: unknown = JSON.parse(line);
     return isRecord(value) ? value : undefined;
   } catch {
     return undefined;
   }
-}
-
-export function isProgressOnlyEvent(line: string, result: SingleResult): boolean {
-  const event = parseRpcEvent(line);
-  return event?.type === "subagent_progress" && processRpcEvent(event, result);
 }
 
 function pushLiveLog(result: SingleResult, entry: LiveLogEntry): void {
@@ -51,19 +46,19 @@ function numberOrZero(value: unknown): number {
 }
 
 export function processJsonLine(line: string, result: SingleResult): boolean {
-  const event = parseRpcEvent(line);
-  return event !== undefined && processRpcEvent(event, result);
+  const event = parseWorkerEvent(line);
+  return event !== undefined && processWorkerEvent(event, result);
 }
 
-/** Apply an already parsed event. Protocol handling and stderr reuse this path. */
-export function processRpcEvent(event: Record<string, unknown>, result: SingleResult): boolean {
+/** Apply an already parsed event. Both launchers use the same event stream. */
+export function processWorkerEvent(event: Record<string, unknown>, result: SingleResult): boolean {
   if (typeof event.type === "string" && SEMANTIC_EVENT_TYPES.has(event.type)) {
     result.lastActionAt = typeof event.timestamp === "number" ? event.timestamp : Date.now();
   }
 
   if (event.type === "message_end" && isTranscriptMessage(event.message)) {
     const msg = event.message;
-    // Current RPC emits tool results as message_end; retain tool_result_end below
+    // Current worker emits tool results as message_end; retain tool_result_end below
     // only for older child streams. Both must retire transient nested snapshots.
     if (msg.role === "toolResult") clearNestedProgress(result, msg);
     // Preserve legacy and extension message shapes, not just current SDK roles.

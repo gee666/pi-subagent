@@ -11,12 +11,15 @@ import {
   SUBAGENT_PREVENT_CYCLES_ENV,
   SUBAGENT_FALLBACK_MODEL_ENV,
 } from "./constants.js";
+import { shellfoxMode } from "../settings.js";
 import { buildChildProcessEnv } from "./launch.js";
 import type { RunAgentOptions } from "./options.js";
 import type { SingleResult } from "../types.js";
 
 export function attemptEnvironment(opts: RunAgentOptions, result: SingleResult): NodeJS.ProcessEnv {
   return buildChildProcessEnv({
+    PI_SUBAGENT_SHELLFOX: shellfoxMode(opts.settings),
+    PI_SUBAGENT_INTERACTIVE: "0",
     [SUBAGENT_DEPTH_ENV]: String(Math.max(0, Math.floor(opts.parentDepth)) + 1),
     [SUBAGENT_MAX_DEPTH_ENV]: String(Math.max(0, Math.floor(opts.maxDepth))),
     [SUBAGENT_STACK_ENV]: JSON.stringify([...opts.parentAgentStack, opts.agentName]),

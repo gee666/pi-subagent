@@ -18,11 +18,16 @@ try {
       .filter((file) => /\.test\.(?:ts|mjs)$/.test(file))
       .sort()
       .map((file) => join(directory, file));
-    const result = spawnSync(process.execPath, ["--import", "tsx/esm", "--test", "--test-concurrency=1", ...files], {
-      cwd: workspace,
-      env,
-      stdio: ["ignore", "inherit", "inherit"],
-    });
+    const setup = directory === "test" ? ["--import", "./test/setup-env.mjs"] : [];
+    const result = spawnSync(
+      process.execPath,
+      ["--import", "tsx/esm", ...setup, "--test", "--test-concurrency=1", ...files],
+      {
+        cwd: workspace,
+        env,
+        stdio: ["ignore", "inherit", "inherit"],
+      },
+    );
     if (result.error) throw result.error;
     if (result.status !== 0) {
       process.exitCode = result.status ?? 1;

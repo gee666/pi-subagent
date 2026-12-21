@@ -7,8 +7,7 @@ import { restoreModelAfterResumeFailure } from "./runtime.js";
 import type { ExtensionState } from "./state.js";
 
 export async function maybeOfferSubagentResume(state: ExtensionState, ctx: SessionContext): Promise<void> {
-  // Recovery requires an explicit yes. Print/JSON modes and parent-owned
-  // RPC workers have no human dialog responder. Top-level RPC clients can ask.
+  // Parent-owned workers resume through their supervisor. Only the main session can approve recovery.
   if (!ctx.hasUI || state.currentDepth > 0) return;
   const generation = state.lifecycleGeneration;
   const interruptEpoch = state.interruptEpoch ?? 0;

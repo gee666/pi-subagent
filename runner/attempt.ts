@@ -1,7 +1,6 @@
-import { spawn } from "node:child_process";
+import { WorkerProcess } from "./worker-process.js";
+import { openWorkerChannel } from "./channel.js";
 import { StringDecoder } from "node:string_decoder";
-import { parseLeadMessageStderrLine } from "./lead-message.js";
-import { JsonlFramer } from "./jsonl-framer.js";
 import { isResultError, type SingleResult } from "../types.js";
 import { attemptEnvironment } from "./attempt-env.js";
 import { AttemptParking } from "./attempt-parking.js";
@@ -10,11 +9,8 @@ import {
   SIGKILL_TIMEOUT_MS,
   DEFAULT_STARTUP_TIMEOUT_MS,
   SUBAGENT_STARTUP_TIMEOUT_ENV,
-  MAX_CAPTURED_STDERR_CHARS,
 } from "./constants.js";
-import { getPiSpawnCommand, stopProcessTree, killProcessTreeImmediately } from "./launch.js";
 import { appendBoundedStderr } from "./result.js";
-import { isProgressOnlyEvent } from "./events.js";
 import { createProtocolHandler, createSteeringHandle } from "./protocol.js";
 import type { AttemptState } from "./attempt-state.js";
 import type { RunAgentOptions } from "./options.js";
@@ -28,7 +24,7 @@ export async function runAttempt(
   attempt: number,
   emitUpdate: () => void,
 ): Promise<{ exitCode: number; startupTimedOut: boolean; wasAborted: boolean; parked?: boolean }> {
-  const { piCommandOverride, startupTimeoutMsOverride, terminationTimeoutMsOverride, signal } = opts;
+  const { startupTimeoutMsOverride, terminationTimeoutMsOverride, signal } = opts;
   const state: AttemptState = {
     resolved: false,
     receivedFirstEvent: false,
@@ -52,36 +48,12 @@ export async function runAttempt(
   }
   let parked = false;
   const exitCode = await new Promise<number>((resolve) => {
-    // Use node + CLI directly on Windows; shell:true corrupts spaced arguments.
-    const piSpawn = getPiSpawnCommand(piCommandOverride, opts.settings);
-    const proc = spawn(piSpawn.command, [...piSpawn.argsPrefix, ...piArgs], {
-      cwd: opts.cwd,
-      shell: false,
-      // A separate POSIX process group lets timeout/cancel terminate nested
-      // agents and tools, rather than only their immediate Pi parent.
-      detached: process.platform !== "win32",
-      stdio: ["pipe", "pipe", "pipe"],
-      env: attemptEnvironment(opts, result),
-    });
-
+    const proc = new WorkerProcess(opts);
     let abortHandler: (() => void) | undefined;
     const promptRequestId = `pi-subagent-${process.pid}-${Date.now()}-${attempt}`;
-
-    const sendRpc = (command: Record<string, unknown>): boolean => {
-      try {
-        if (!proc.stdin?.writable) return false;
-        proc.stdin.write(`${JSON.stringify(command)}\n`);
-        return true;
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        appendBoundedStderr(result, `[pi-subagent] RPC stdin write failed: ${message}\n`);
-        return false;
-      }
-    };
-
     const failPendingSteering = () => {
       for (const complete of state.pendingSteeringRequests!.values()) complete(false);
-      for (const { complete } of [...(state.pendingRpcCommands?.values() ?? [])]) complete(false);
+      for (const { complete } of [...(state.pendingWorkerCommands?.values() ?? [])]) complete(false);
     };
 
     const startupTimeoutMs =
@@ -102,29 +74,21 @@ export async function runAttempt(
         state.killTimer = undefined;
       }
       if (signal && abortHandler) signal.removeEventListener("abort", abortHandler);
-      // Rejection/spawn-error paths can settle before close. Stop draining and
-      // release stream buffers there too; normal close has already been flushed.
-      proc.stdin?.destroy();
-      proc.stdout?.destroy();
-      proc.stderr?.destroy();
+      channel.close();
+      proc.dispose();
       resolve(code);
     };
 
-    const stopChild = (force: boolean) => stopProcessTree(proc, force);
+    const stopChild = (force: boolean) => proc.stop(force);
     const forceStopAndSettle = (settleCode = state.forcedExitCode ?? 1, immediately = false) => {
       state.stopping = true;
       failPendingSteering();
-      if (immediately) killProcessTreeImmediately(proc);
-      else stopChild(false);
+      if (immediately || !state.agentSettled || state.epoch === undefined) proc.stop(false, immediately);
       if (state.killTimer) clearTimeout(state.killTimer);
       state.killTimer = setTimeout(() => {
         if (state.resolved) return;
         stopChild(true);
         // Never depend exclusively on a close event from a wedged child.
-        proc.stdin?.destroy();
-        proc.stdout?.destroy();
-        proc.stderr?.destroy();
-        proc.unref();
         doResolve(settleCode);
       }, terminationTimeoutMsOverride ?? SIGKILL_TIMEOUT_MS);
     };
@@ -135,6 +99,7 @@ export async function runAttempt(
       result,
       promptRequestId,
       onLeadMessage: opts.onLeadMessage,
+      confirmIdle: (epoch) => channel.send({ type: "finish", epoch }),
       onWaitingForChildren: (waiting) => parking.waiting(waiting, () => forceStopAndSettle(1, true)),
       emitUpdate,
       stopChild,
@@ -155,44 +120,8 @@ export async function runAttempt(
       }, startupTimeoutMs);
     }
 
-    const stdoutFramer = new JsonlFramer(flushLine);
-    proc.stdout.on("data", (chunk: Buffer) => stdoutFramer.write(chunk));
-    proc.stdout.on("end", () => stdoutFramer.end());
-
     const stderrDecoder = new StringDecoder("utf8");
-    let stderrBuffer = "";
-    const flushStderrLine = (line: string) => {
-      if (!line || state.resolved) return;
-      const leadMessage = parseLeadMessageStderrLine(line);
-      if (leadMessage) {
-        flushLine(JSON.stringify(leadMessage));
-        return;
-      }
-      if (isProgressOnlyEvent(line, result)) {
-        emitUpdate();
-        return;
-      }
-      appendBoundedStderr(result, `${line}\n`);
-    };
-
-    proc.stderr.on("data", (chunk: Buffer) => {
-      stderrBuffer += stderrDecoder.write(chunk);
-      const lines = stderrBuffer.split("\n");
-      stderrBuffer = lines.pop() || "";
-      for (const line of lines) flushStderrLine(line);
-      if (stderrBuffer.length > MAX_CAPTURED_STDERR_CHARS * 2) {
-        appendBoundedStderr(result, stderrBuffer.slice(0, -MAX_CAPTURED_STDERR_CHARS));
-        stderrBuffer = stderrBuffer.slice(-MAX_CAPTURED_STDERR_CHARS);
-      }
-    });
-
-    const flushRemainingStderr = () => {
-      stderrBuffer += stderrDecoder.end();
-      if (!stderrBuffer) return;
-      flushStderrLine(stderrBuffer);
-      stderrBuffer = "";
-    };
-
+    const diagnostic = (chunk: Buffer) => appendBoundedStderr(result, stderrDecoder.write(chunk));
     const classifyUnexpectedExit = (code: number | null, exitSignal: NodeJS.Signals | null): number => {
       if (state.forcedExitCode !== undefined) return state.forcedExitCode;
       // Some launchers translate our expected SIGTERM into code 143. After
@@ -208,41 +137,11 @@ export async function runAttempt(
       return code !== null && code !== 0 ? code : 1;
     };
 
-    proc.on("close", (code, exitSignal) => {
-      stdoutFramer.end();
-      flushRemainingStderr();
-      if (!state.resolved) doResolve(classifyUnexpectedExit(code, exitSignal));
-    });
-
-    proc.on("exit", (code, exitSignal) => {
-      parked = parking.confirmExit();
-      if (state.resolved) return;
-      // `close` waits for stdio. A descendant can inherit stdout and keep it
-      // open after the immediate Pi process exits, so bound that drain while
-      // still allowing normal buffered JSONL to arrive before settlement.
-      forceStopAndSettle(classifyUnexpectedExit(code, exitSignal));
-    });
-
-    proc.stdin?.on("error", (err) => {
-      if (state.resolved) return;
-      state.forcedExitCode = 1;
-      result.stopReason = "error";
-      result.errorMessage = `Subagent RPC stdin failed: ${err.message}`;
-      appendBoundedStderr(result, `[pi-subagent] ${result.errorMessage}\n`);
-      forceStopAndSettle(1);
-    });
-
-    proc.on("error", (err) => {
-      if (!proc.pid) opts.treeAdmission?.release();
-      appendBoundedStderr(result, `Spawn error: ${err.message}`);
-      result.stopReason = "error";
-      result.errorMessage = `Failed to spawn pi process: ${err.message}`;
-      doResolve(1);
-    });
-
-    if (proc.pid && opts.treeAdmission) {
+    const bind = (pid: number) => {
+      if (proc.pid || state.resolved) return;
+      proc.pid = pid;
       try {
-        if (!opts.treeAdmission.bindPid(proc.pid)) {
+        if (opts.treeAdmission && !opts.treeAdmission.bindPid(pid)) {
           state.wasAborted = true;
           state.forcedExitCode = 130;
           forceStopAndSettle(130, true);
@@ -253,7 +152,45 @@ export async function runAttempt(
         state.forcedExitCode = 1;
         forceStopAndSettle(1, true);
       }
-    }
+    };
+    const channel = openWorkerChannel(flushLine, bind, (error) => {
+      if (state.resolved || state.stopping) return;
+      result.errorMessage = `Worker channel failed: ${error.message}`;
+      result.stopReason = "error";
+      state.forcedExitCode = 1;
+      forceStopAndSettle(1);
+    });
+    const failed = (err: unknown) => {
+      if (state.resolved) return;
+      if (!proc.pid) opts.treeAdmission?.release();
+      if (state.wasAborted) return doResolve(130);
+      const message = err instanceof Error ? err.message : String(err);
+      appendBoundedStderr(result, `Spawn error: ${message}`);
+      result.stopReason = "error";
+      result.errorMessage = `Failed to spawn pi process: ${message}`;
+      doResolve(1);
+    };
+    void proc
+      .launch(
+        piArgs,
+        { ...attemptEnvironment(opts, result), ...channel.env },
+        {
+          bind,
+          diagnostic,
+          error: failed,
+          close(code, signal) {
+            appendBoundedStderr(result, stderrDecoder.end());
+            if (!state.resolved) doResolve(classifyUnexpectedExit(code, signal));
+          },
+          exit(code, signal) {
+            parked = parking.confirmExit();
+            if (state.resolved || state.stopping) return;
+            if (code === 130) state.wasAborted = true;
+            forceStopAndSettle(classifyUnexpectedExit(code, signal));
+          },
+        },
+      )
+      .catch(failed);
     if (signal) {
       abortHandler = () => {
         state.wasAborted = true;
@@ -264,13 +201,15 @@ export async function runAttempt(
       else signal.addEventListener("abort", abortHandler, { once: true });
     }
 
+    // Queue the task before exposing a handle that can receive immediate steering.
+    if (!state.stopping) channel.send({ id: promptRequestId, type: "prompt", message: prompt, task: true });
     try {
       const handle = {
         ...createSteeringHandle({
           state,
           result,
           promptRequestId,
-          sendRpc,
+          sendWorker: channel.send,
           timeoutMs: opts.steeringTimeoutMsOverride,
           settleDeferred: () => flushLine(JSON.stringify({ type: "agent_settled" })),
         }),
@@ -288,18 +227,6 @@ export async function runAttempt(
       state.forcedExitCode = 1;
       result.stopReason = "error";
       result.errorMessage = `Subagent handle callback failed: ${error instanceof Error ? error.message : String(error)}`;
-      forceStopAndSettle(1);
-    }
-
-    if (
-      !state.wasAborted &&
-      !state.resolved &&
-      !state.stopping &&
-      !sendRpc({ id: promptRequestId, type: "prompt", message: prompt, streamingBehavior: "steer" })
-    ) {
-      state.forcedExitCode = 1;
-      result.stopReason = "error";
-      result.errorMessage = "Failed to write the initial prompt to the subagent RPC process.";
       forceStopAndSettle(1);
     }
   });

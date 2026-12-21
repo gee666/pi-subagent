@@ -3,8 +3,8 @@ import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 
-if (process.argv.includes("--mode") && process.argv.includes("rpc")) {
-  // A real child process and RPC transport, without an authenticated provider.
+if (process.argv.includes("/pi-subagent-worker")) {
+  await import("./worker-streams.cjs");
   const args = process.argv.slice(2);
   const sessionFlag = args.includes("--session-dir") ? "--session-dir" : "--session";
   const target = args[args.indexOf(sessionFlag) + 1];

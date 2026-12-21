@@ -37,13 +37,7 @@ function emitBackgroundCount(state: ExtensionState): void {
   state.onBackgroundChanged?.();
   if (state.currentDepth > 0) {
     const running = state.backgroundJobs.size + pendingCount(state);
-    if (state.latestSessionCtx?.mode === "rpc") {
-      // RPC redirects ordinary stdout to stderr. Public status events share
-      // the ordered RPC output queue with agent_settled, without persistence.
-      state.latestSessionCtx.ui.setStatus("pi-subagent-background", String(running));
-      return;
-    }
-    process.stdout.write(`${JSON.stringify({ type: "subagent_background", running })}\n`);
+    state.workerOutput?.write(`${JSON.stringify({ type: "subagent_background", running })}\n`);
   }
 }
 
@@ -69,7 +63,7 @@ export function releaseCompletionDelivery(state: ExtensionState, token: string, 
 /** Register once from registerSessionEvents. Starting an unrelated run must not drain this counter. */
 export function registerAsyncDeliveryEvents(state: ExtensionState): void {
   state.pi.on("agent_before_settle", async (event, ctx) => {
-    if (ctx.mode !== "print" && ctx.mode !== "json") return;
+    if (state.workerOutput || (ctx.mode !== "print" && ctx.mode !== "json")) return;
     if (event.outcome === "aborted" || event.context.pendingMessages.length > 0) return;
     const generation = state.lifecycleGeneration;
     const signal = ctx.signal;
@@ -145,10 +139,7 @@ export function notifyLead(
     typeof content === "string"
       ? { customType: SUBAGENT_MESSAGE_TYPE, content }
       : { customType: EXTERNAL_AGENT_MESSAGE_TYPE, content: content.external };
-  state.pi.sendMessage(
-    { ...message, display: true, details: undefined },
-    { deliverAs: "steer", triggerTurn: true },
-  );
+  state.pi.sendMessage({ ...message, display: true, details: undefined }, { deliverAs: "steer", triggerTurn: true });
   state.onBackgroundChanged?.(true);
 }
 

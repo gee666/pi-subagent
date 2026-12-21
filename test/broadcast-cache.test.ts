@@ -63,6 +63,7 @@ function fixture(count = 2) {
   const state = hostDouble<ExtensionState>({
     activeSubagents: active,
     lifecycleGeneration: 0,
+    currentDepth: 0,
     latestBroadcastTargets: { all: [], youngest: [] },
     onActivityChanged: undefined,
   });

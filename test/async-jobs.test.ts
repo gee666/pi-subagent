@@ -39,15 +39,14 @@ function fixture(t: TestContext, onSend?: (message: Completion) => void) {
   const state = createExtensionState(pi);
   state.currentDepth = 1;
   state.sessionActive = true;
-  const write = process.stdout.write.bind(process.stdout);
-  t.mock.method(process.stdout, "write", ((chunk: string | Uint8Array) => {
-    const text = String(chunk);
-    if (text.startsWith('{"type":"subagent_background",')) {
-      counts.push(JSON.parse(text).running);
+  state.workerOutput = {
+    destroyed: false,
+    writableNeedDrain: false,
+    write(chunk: unknown) {
+      counts.push(JSON.parse(String(chunk)).running);
       return true;
-    }
-    return write(chunk);
-  }) as typeof process.stdout.write);
+    },
+  };
   registerAsyncDeliveryEvents(state);
   t.after(() => {
     for (const timer of state.scheduledTasks) clearTimeout(timer);
@@ -287,6 +286,7 @@ test(
       });
       state.sessionActive = true;
       state.currentDepth = 1;
+      state.workerOutput = process.stdout;
       registerAsyncDeliveryEvents(state);
       emit({type: "turn_start"});
       startBackground(state, "child", [], async () => {

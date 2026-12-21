@@ -21,10 +21,10 @@ test("steering waits for its matching prompt response, including out-of-order re
   assert.equal(p.state.pendingSteeringRequests!.size, 2);
   assert.notEqual(p.sent[0].id, p.sent[1].id);
   assert.deepEqual(
-    p.sent.map(({ type, streamingBehavior }) => [type, streamingBehavior]),
+    p.sent.map(({ type, message }) => [type, message]),
     [
-      ["prompt", "steer"],
-      ["prompt", "steer"],
+      ["prompt", "first"],
+      ["prompt", "second"],
     ],
   );
   p.response(p.sent[1].id, false);
@@ -149,7 +149,7 @@ function child(
 }
 
 test(
-  "real RPC child survives an old settlement until steering acceptance and continuation",
+  "real worker child survives an old settlement until steering acceptance and continuation",
   { timeout: 10000 },
   async (t) => {
     const c = child(
@@ -174,7 +174,7 @@ test(
   },
 );
 
-test("real RPC compaction rejection returns false instead of write success", { timeout: 10000 }, async (t) => {
+test("real worker compaction rejection returns false instead of write success", { timeout: 10000 }, async (t) => {
   const c = child(
     t,
     `
@@ -214,34 +214,16 @@ test(
   },
 );
 
-test("stdin failure settles every pending steering request", { timeout: 10000 }, async (t) => {
-  let ready!: () => void;
-  const closedStdin = new Promise<void>((resolve) => {
-    ready = resolve;
-  });
-  let updates = 0;
-  const c = child(
-    t,
-    `
-    process.stdin.destroy();
-    require("node:fs").closeSync(0);
-    setInterval(() => {}, 1000);
-    setTimeout(() => send({ type: "turn_start" }), 20);
-  `,
-    { steeringTimeoutMsOverride: 60_000 },
-    () => {
-      if (++updates === 2) ready();
-    },
-  );
-  const first = c.handle.steer("close stdin");
-  await closedStdin;
-  const second = c.handle.steer("broken pipe");
-  assert.equal(await first, false);
-  assert.equal(await second, false);
-  assert.equal((await c.done).exitCode, 1);
-  assert.match(c.result.errorMessage!, /RPC stdin failed/);
-  assert.equal(await c.handle.steer("after error"), false);
-});
+test(
+  "disconnected channel fails pending requests without waiting for the acknowledgment timeout",
+  { timeout: 10000 },
+  async (t) => {
+    const c = child(t, "process.stdin.destroy();", { steeringTimeoutMsOverride: 60000 });
+    assert.equal(await c.handle.steer("disconnect"), false);
+    assert.equal((await c.done).exitCode, 1);
+    assert.equal(await c.handle.steer("too late"), false);
+  },
+);
 
 test("initial prompt rejection also fails outstanding steering", { timeout: 10000 }, async (t) => {
   const c = child(t, "", {
@@ -267,7 +249,7 @@ test("initial prompt rejection also fails outstanding steering", { timeout: 1000
   assert.match(c.result.errorMessage!, /Subagent prompt rejected: no model/);
 });
 
-test("a failed stdin write resolves false and leaves no pending request", async (t) => {
+test("a failed channel write resolves false and leaves no pending request", async (t) => {
   const p = protocol(t, 60_000, false);
   assert.equal(await p.handle.steer("cannot write"), false);
   assert.equal(p.state.pendingSteeringRequests!.size, 0);

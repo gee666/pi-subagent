@@ -30,6 +30,8 @@ export interface ReloadHandoff {
 export type CompletionReplay = "stopped" | "quiet";
 
 export interface ExtensionState extends DelegationDepthConfig {
+  workerConnection?: import("./worker.js").WorkerConnection;
+  workerOutput?: Pick<import("node:net").Socket, "write" | "writableNeedDrain" | "destroyed">;
   reloadHandoff?: ReloadHandoff;
   backgroundJobs: Map<string, BackgroundJob>;
   onBackgroundChanged?: (messageQueued?: boolean) => void;

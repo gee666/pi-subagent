@@ -10,9 +10,10 @@ import { collectLiveUsageSummary } from "./usage.js";
 export function emitNestedProgressToParent(state: ExtensionState, toolCallId: string, details: SubagentDetails): void {
   // Transient snapshots are disposable. Never enqueue them behind a saturated
   // protocol pipe; the next heartbeat retries and durable results are unchanged.
-  if (state.currentDepth <= 0 || process.stdout.writableNeedDrain || process.stdout.destroyed) return;
+  const output = state.workerOutput;
+  if (state.currentDepth <= 0 || !output || output.writableNeedDrain || output.destroyed) return;
   try {
-    process.stdout.write(
+    output.write(
       `${JSON.stringify({
         type: "subagent_progress",
         toolCallId,

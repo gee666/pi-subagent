@@ -1,5 +1,6 @@
 import { Type } from "@sinclair/typebox";
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ExtensionState } from "./state.js";
 import { encodeLeadMessage, MAX_LEAD_MESSAGE_CHARS } from "../runner/lead-message.js";
 import { SUBAGENT_DEPTH_ENV } from "../runner/constants.js";
 import { openTreeConcurrencyStore, TREE_CONCURRENCY_DIR_ENV, WORKER_TOKEN_ENV } from "../storage/tree-concurrency.js";
@@ -14,7 +15,8 @@ const parameters = Type.Object({
   }),
 });
 
-export function createLeadMessageTool(): ToolDefinition<typeof parameters, undefined> {
+type WorkerOwner = Pick<ExtensionState, "workerOutput">;
+export function createLeadMessageTool(owner?: WorkerOwner): ToolDefinition<typeof parameters, undefined> {
   return {
     name: "message_lead_agent",
     label: "Message lead agent",
@@ -48,10 +50,12 @@ export function createLeadMessageTool(): ToolDefinition<typeof parameters, undef
           details: undefined,
         };
       }
+      const output = owner?.workerOutput;
       const line = encodeLeadMessage(message);
+      if (!output || output.destroyed) throw new Error("No immediate lead message transport is available.");
       // Wait only for the local pipe write, never for the lead's callback or a reply.
       await new Promise<void>((resolve, reject) => {
-        process.stderr.write(line, (error) => (error ? reject(error) : resolve()));
+        output.write(line, (error) => (error ? reject(error) : resolve()));
       });
       return {
         content: [{ type: "text", text: "Message queued for your immediate lead agent. No reply is awaited." }],
@@ -62,6 +66,6 @@ export function createLeadMessageTool(): ToolDefinition<typeof parameters, undef
 }
 
 /** Call from the main extension for children, independently of delegation capacity. */
-export function registerLeadMessageTool(pi: Pick<ExtensionAPI, "registerTool">): void {
-  pi.registerTool(createLeadMessageTool());
+export function registerLeadMessageTool(pi: Pick<ExtensionAPI, "registerTool">, owner?: WorkerOwner): void {
+  pi.registerTool(createLeadMessageTool(owner));
 }

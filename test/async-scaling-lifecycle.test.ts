@@ -30,6 +30,7 @@ const details = (results: SingleResult[]) => buildLiveSubagentDetails("parallel"
 test("delivery reservations and consumption do not rescan the pending queue", (t) => {
   const owner = state();
   owner.currentDepth = 1;
+  owner.workerOutput = process.stdout;
   let visits = 0,
     last = "";
   const pending = owner.pendingCompletionDeliveries;
@@ -61,6 +62,7 @@ test("delivery reservations and consumption do not rescan the pending queue", (t
 test("nested progress does not queue or serialize snapshots behind stdout backpressure", (t) => {
   const owner = state();
   owner.currentDepth = 1;
+  owner.workerOutput = process.stdout;
   let projected = 0,
     written = 0;
   const snapshot = details([]);

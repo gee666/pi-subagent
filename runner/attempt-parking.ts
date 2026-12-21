@@ -1,4 +1,4 @@
-import type { ChildProcess } from "node:child_process";
+import type { WorkerProcess } from "./worker-process.js";
 import type { SingleResult } from "../types.js";
 import type { AttemptState } from "./attempt-state.js";
 import type { RunAgentOptions } from "./options.js";
@@ -14,7 +14,7 @@ export class AttemptParking {
   constructor(
     private opts: RunAgentOptions,
     private state: AttemptState,
-    private proc: ChildProcess,
+    private proc: WorkerProcess,
     private result: SingleResult,
   ) {
     if (opts.treeAdmission?.brokerEndpoint)
@@ -67,10 +67,9 @@ export class AttemptParking {
     // Broker-owned descendants are separate root children, not members of this process group.
     // Do not run extension shutdown hooks, which could cancel durable child jobs.
     try {
-      if (process.platform === "win32") this.proc.kill("SIGKILL");
-      else if (this.proc.pid) process.kill(-this.proc.pid, "SIGKILL");
+      this.proc.park();
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ESRCH")
+      if (!(error instanceof Error && "code" in error && error.code === "ESRCH"))
         console.error("[pi-subagent] Could not unload idle parent; its slot remains reserved:", error);
     }
     return true;

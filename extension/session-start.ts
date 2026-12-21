@@ -254,6 +254,7 @@ export function registerSessionLifecycle(state: ExtensionState): void {
 /** Work a reload hands off. Worker processes keep running their old code; their next resume uses the new code. */
 function hasLiveWork(state: ExtensionState): boolean {
   return !!(
+    state.workerConnection ||
     state.backgroundJobs.size ||
     state.activeSubagents.size ||
     state.pendingCompletionDeliveries.size ||

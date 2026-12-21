@@ -67,7 +67,7 @@ test("environment supports boolean enable/disable with valid presets required", 
   const previous = process.env.PI_SUBAGENT_INTELLIGENCE;
   try {
     delete process.env.PI_SUBAGENT_INTELLIGENCE;
-    assert.equal(intelligenceEnabled(presets), true);
+    assert.equal(intelligenceEnabled(presets, {}), true);
     assert.equal(intelligenceEnabled([]), false);
     for (const value of ["false", "0", "FALSE"]) {
       process.env.PI_SUBAGENT_INTELLIGENCE = value;

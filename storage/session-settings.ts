@@ -36,7 +36,10 @@ export function readOriginalSessionSettings(sessionDir: string): SubagentModelSe
         else if (label === null) delete settings.intelligence;
       }
       const message = entry.type === "message" && isRecord(entry.message) ? entry.message : undefined;
-      if (message?.role === "user") {
+      if (
+        message?.role === "user" ||
+        (entry.type === "custom_message" && isRecord(entry.details) && entry.details.workerTask === true)
+      ) {
         if (started) break;
         started = true;
       }

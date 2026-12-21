@@ -195,6 +195,7 @@ test("runner passes filtered args and inherited exclusion aliases to a fake chil
       path.join(f.root, "fake.mjs"),
       `
       import { writeFileSync } from "node:fs";
+      process.stdin.unref();
       writeFileSync(${JSON.stringify(report)}, JSON.stringify({ args: process.argv.slice(2),
         excludes: process.env["PI-SUBAGENT-EXCLUDE-EXTENSIONS"], alias: process.env.PI_SUBAGENT_EXCLUDE_EXTENSIONS }));
     `,

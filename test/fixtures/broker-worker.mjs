@@ -94,6 +94,7 @@ if (depth === 1) {
   state = createExtensionState(pi);
   Object.assign(state, {
     sessionActive: true,
+    workerOutput: process.stdout,
     currentSessionId: "parent",
     currentOwnerId: `${ownerName}-owner`,
     currentNamesFile: process.env.PI_SUBAGENT_NAMES_FILE,

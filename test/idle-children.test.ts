@@ -37,7 +37,7 @@ function fixture(onLeadMessage?: (message: string) => void | Promise<void>) {
     state,
     result,
     promptRequestId: "initial",
-    sendRpc: () => true,
+    sendWorker: () => true,
     settleDeferred: () => event({ type: "agent_settled" }),
   });
   return { state, result, notifications, event, handle, stopped: () => stopped };

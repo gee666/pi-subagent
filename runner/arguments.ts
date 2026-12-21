@@ -22,19 +22,7 @@ interface InheritedCliArgs {
   fallbackNoTools: boolean;
 }
 
-/**
- * Parse process.argv into categorised groups for child-process arg construction.
- *
- * Categories:
- *  - BLOCKED       : flags the extension manages itself — never forwarded
- *  - extensionArgs : --extension/-e and --no-extensions/-ne (with path resolution)
- *  - alwaysProxy   : all other non-blocked flags forwarded verbatim
- *  - fallback*     : flags the agent config may override
- *
- * Handles both "--flag value" and "--flag=value" forms.
- * Unknown flags use a heuristic: if the next token doesn't start with "-",
- * it is treated as the flag's value.
- */
+/** Unknown flags consume a following non-option token as their value. */
 function parseInheritedCliArgs(argv: string[], startupCwd = process.cwd()): InheritedCliArgs {
   const extensionArgs: string[] = [];
   const alwaysProxy: string[] = [];
@@ -81,29 +69,18 @@ function parseInheritedCliArgs(argv: string[], startupCwd = process.cwd()): Inhe
       continue;
     }
 
-    // --subagent-prevent-cycles takes an optional value
-    if (flagName === "--subagent-prevent-cycles") {
-      if (inlineValue !== undefined || nextIsValue) {
-        i += inlineValue !== undefined ? 1 : 2;
-      } else {
-        i++;
-      }
-      continue;
-    }
-
-    // --list-models has an optional search term
-    if (flagName === "--list-models") {
-      if (inlineValue !== undefined || nextIsValue) {
-        i += inlineValue !== undefined ? 1 : 2;
-      } else {
-        i++;
-      }
+    if (flagName === "--subagent-prevent-cycles" || flagName === "--list-models") {
+      i += inlineValue === undefined && nextIsValue ? 2 : 1;
       continue;
     }
 
     // ── BLOCKED: boolean flags ────────────────────────────────────────────────
     if (
       [
+        "--approve",
+        "--no-approve",
+        "-a",
+        "-na",
         "--print",
         "-p",
         "--no-session",
@@ -155,7 +132,21 @@ function parseInheritedCliArgs(argv: string[], startupCwd = process.cwd()): Inhe
     }
 
     // ── ALWAYS-PROXY: known boolean flags ────────────────────────────────────
-    if (["--no-skills", "-ns", "--no-prompt-templates", "-np", "--no-themes", "--verbose"].includes(flagName)) {
+    if (
+      [
+        "--no-skills",
+        "-ns",
+        "--no-prompt-templates",
+        "-np",
+        "--no-themes",
+        "--verbose",
+        "--no-context-files",
+        "-nc",
+        "--no-mcp",
+        "--no-builtin-tools",
+        "-nbt",
+      ].includes(flagName)
+    ) {
       alwaysProxy.push(flagName);
       i++;
       continue;
@@ -292,12 +283,7 @@ export function buildPiArgs(
           (arg, index, args) => !blocked.includes(arg) && !blocked.includes(args[index - 1]),
         )
       : _inheritedCliArgs.alwaysProxy;
-  const args: string[] = [
-    "--mode",
-    "rpc",
-    ...(extensionArgsOverride ? [] : _inheritedCliArgs.extensionArgs),
-    ...proxyArgs,
-  ];
+  const args: string[] = [...(extensionArgsOverride ? [] : _inheritedCliArgs.extensionArgs), ...proxyArgs];
   // Keep the resolved trust decision after forwarded startup flags. Extension filtering
   // must never interpret another flag's value (such as a prompt or credential) as a flag.
   if (extensionArgsOverride) args.push(...extensionArgsOverride);

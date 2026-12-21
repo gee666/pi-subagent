@@ -167,7 +167,8 @@ test("the unpacked bundle launches the caller's runtime entry, never startup.js"
   assert.equal(children.length, 1);
   assert.equal(children[0].argv[1], host);
   assert.equal(children[0].cwd, project);
-  assert.ok(children[0].argv.includes("--mode"));
-  assert.ok(children[0].argv.includes("rpc"));
+  assert.ok(children[0].argv.includes("--print"));
+  assert.ok(children[0].argv.includes("/pi-subagent-worker"));
+  assert.ok(!children[0].argv.includes("rpc"));
   assert.equal(children[0].argv.includes(path.join(f.packageRoot, "startup.js")), false);
 });

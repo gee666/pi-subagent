@@ -15,7 +15,7 @@ export interface RunningSubagentHandle {
   park?(): boolean;
   isSettling?(): boolean;
   isIdle?(): boolean;
-  /** True acknowledges RPC acceptance, not just a stdin write. False means acceptance was not confirmed. */
+  /** True acknowledges worker acceptance, not just a channel write. False means acceptance was not confirmed. */
   steer(message: string): boolean | void | Promise<boolean>;
   /** Switch the live worker's model, then its thinking level. True when Pi accepted both. */
   setModel?(settings: ModelSwitch): Promise<boolean>;
@@ -63,8 +63,8 @@ export interface RunAgentOptions {
   /** Streaming update callback. */
   onUpdate?: OnUpdateCallback;
   /** Immediate-child notifications. Invoked in arrival order, never awaited by the runner. */
-  onLeadMessage?: (message: string) => void | Promise<void>;
-  /** Actual RPC settlement with live child jobs, and subsequent turn restarts. */
+  onLeadMessage?: (message: string, source?: "user") => void | Promise<void>;
+  /** Actual worker settlement with live child jobs, and subsequent turn restarts. */
   onWaitingForChildren?: (waiting: boolean) => void;
   /** Factory to wrap results into durable SubagentDetails. Optional .live keeps transient TUI state. */
   makeDetails: DetailsFactory;
@@ -99,6 +99,6 @@ export interface RunAgentOptions {
   steeringTimeoutMsOverride?: number;
   /** Test/debug override for graceful-stop to SIGKILL escalation. */
   terminationTimeoutMsOverride?: number;
-  /** Called once the child RPC process is ready to receive steering messages. */
+  /** Called once the child worker process is ready to receive steering messages. */
   onHandle?: RunningSubagentStartedCallback;
 }

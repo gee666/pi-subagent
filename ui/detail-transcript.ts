@@ -139,7 +139,8 @@ export function parseTranscriptMessages(messages: unknown[]): ParsedTranscript {
     const at = parseTimestamp(wrapper.timestamp ?? message.timestamp);
     const role = message.role;
 
-    if (role === "custom") {
+    const assignedTask = role === "custom" && asRecord(message.details).workerTask === true;
+    if (role === "custom" && !assignedTask) {
       if (message.display === false) continue;
       const label = typeof message.customType === "string" && agentLabels.get(message.customType);
       if (label) {
@@ -152,7 +153,7 @@ export function parseTranscriptMessages(messages: unknown[]): ParsedTranscript {
       continue;
     }
 
-    if (role === "user") {
+    if (role === "user" || assignedTask) {
       const prompt = textOf(message.content).trim();
       const index = blocks.length;
       blocks.push({

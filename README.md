@@ -4,9 +4,9 @@ Delegate tasks to agents running in separate Pi processes. Each worker has its o
 
 Launches return immediately. Completion and worker messages arrive as steering that wakes an idle lead.
 
-Requires Pi 1.4.0 or newer, using the `@earendil-works` SDK packages. Only the latest npm Pi release is tested.
+Requires Pi 1.10.0 or newer, using the `@earendil-works` SDK packages. Only the latest npm Pi release is tested.
 
-Tested against Pi 1.10.0 on Linux.
+Tested against Pi 1.10.0 on Linux (WSL) and Windows.
 
 ## Install
 
@@ -21,6 +21,16 @@ To remove it:
 ```bash
 pi remove npm:oira666_pi-subagent
 ```
+
+## Shellfox subtabs
+
+In a Shellfox terminal with subtab support, each worker opens as an interactive Pi session under its parent. Open a worker tab to read its conversation, steer it, or inspect its children and usage. The worker shows the same running names, costs and combined totals as the main session. Only the main session can change subagent settings.
+
+If you type a message in a worker tab, only its immediate parent gets a system notice with your text. Lead instructions, subagent reports, completions and external agent messages have distinct labels. They don't appear as messages from you.
+
+A completed worker exits and frees its slot. Shellfox retains the screen for reading. Use `message_agent` to resume the saved conversation in a new tab. Closing a running tab stops its subtree. A waiting parent can still park without closing its children's tabs.
+
+The default `/subagent:shellfox auto` uses background Pi workers outside Shellfox or when subtabs aren't supported. Choose `off` to always use background workers or `required` to refuse a launch without subtabs. Both modes use the extension's local worker connection, not Pi RPC or simulated keystrokes. Keep pi-subagent enabled in child processes.
 
 ## Configuration
 
@@ -231,7 +241,7 @@ Source organization:
 | Directory | Responsibility |
 | --- | --- |
 | `extension/` | Tool registration, session lifecycle, policy, recovery provider, steering |
-| `runner/` | Child launch, RPC events, startup timeout, process cleanup |
+| `runner/` | Child launch, local worker events, startup timeout, process cleanup |
 | `storage/` | Budget ledger, name registry, session files and validation |
 | `types/` | Runtime contracts, transcript parsing, outcomes, usage aggregation |
 | `ui/` | Transcript views, trees, navigation and overlays |

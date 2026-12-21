@@ -1,4 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { registerWorker } from "./extension/worker.js";
+import { registerAgentMessageRenderers } from "./extension/agent-messages.js";
 import { subagentDisabled } from "./runner/extension-policy.js";
 import { registerSettingsCommands } from "./extension/settings-commands.js";
 import { registerSessionEvents } from "./extension/events.js";
@@ -43,4 +45,6 @@ export default function (pi: ExtensionAPI): void {
   registerMessageSubagentCommand(state);
   registerActivityWidget(state);
   registerSettingsCommands(state);
+  registerAgentMessageRenderers(pi);
+  registerWorker(state);
 }

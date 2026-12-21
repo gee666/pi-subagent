@@ -84,7 +84,7 @@ test("omission preserves model arguments and explicitly denies implicit child tr
     assert.equal(result.exitCode, 0, result.errorMessage);
     const args = JSON.parse(getFinalOutput(result.messages)) as string[];
     args.splice(args.indexOf("--append-system-prompt"), 2);
-    assert.deepEqual(args, [...original.slice(0, 2), "--no-approve", ...original.slice(2)]);
+    assert.deepEqual(args, ["--print", "--no-approve", ...original, "/pi-subagent-worker"]);
   }
 });
 

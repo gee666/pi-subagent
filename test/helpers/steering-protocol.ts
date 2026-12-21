@@ -3,7 +3,7 @@ import type { AttemptState } from "../../runner/attempt-state.js";
 import { createProtocolHandler, createSteeringHandle } from "../../runner/protocol.js";
 import { makeRunningResult } from "./results.js";
 
-/** One attempt's protocol handler and steering handle, with captured RPC writes. */
+/** One attempt's protocol handler and steering handle, with captured worker writes. */
 export function protocol(t: TestContext, timeoutMs = 1000, writeSucceeds = true) {
   const state: AttemptState = {
     resolved: false,
@@ -34,7 +34,7 @@ export function protocol(t: TestContext, timeoutMs = 1000, writeSucceeds = true)
     promptRequestId: "initial",
     timeoutMs,
     settleDeferred: () => event({ type: "agent_settled" }),
-    sendRpc(command) {
+    sendWorker(command) {
       sent.push(command);
       return writeSucceeds;
     },

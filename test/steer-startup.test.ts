@@ -1,12 +1,3 @@
-/**
- * Verifies that the running-subagent steering handle delivers messages via the
- * RPC "prompt" command with streamingBehavior "steer".
- *
- * Pi's raw "steer" RPC command calls session.steer() directly, which bypasses
- * the `input` extension hook. The child's pi-subagent extension must see
- * encoded nested-broadcast messages in its input hook to forward them to its
- * own children, so the handle must go through the prompt path instead.
- */
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { runAgentSubprocess } from "../runner.js";
@@ -24,10 +15,10 @@ const fakeAgent: AgentConfig = {
 };
 
 /**
- * Mock pi process: collects the first two RPC lines received on stdin, echoes
+ * Mock pi process: collects the first two worker lines received on stdin, echoes
  * them back inside an assistant message, then ends the agent.
  */
-const echoRpcScript = `
+const echoWorkerScript = `
 const received = [];
 let buf = "";
 function finish() {
@@ -57,8 +48,8 @@ process.stdin.on("data", (d) => {
 });
 `;
 
-describe("subagent steering handle RPC transport", () => {
-  test("handle.steer sends a prompt command with streamingBehavior steer (not a raw steer command)", async () => {
+describe("subagent steering handle worker transport", () => {
+  test("the initial task precedes steering sent immediately by onHandle", async () => {
     let steering: Promise<boolean | void> | undefined;
     const result = await runAgentSubprocess({
       cwd: process.cwd(),
@@ -72,7 +63,7 @@ describe("subagent steering handle RPC transport", () => {
       makeDetails,
       piCommandOverride: {
         command: process.execPath,
-        argsPrefix: ["-e", echoRpcScript, "--"],
+        argsPrefix: ["-e", echoWorkerScript, "--"],
       },
       onHandle: (handle) => {
         steering = Promise.resolve(handle.steer("steer me"));
@@ -88,9 +79,9 @@ describe("subagent steering handle RPC transport", () => {
     assert.ok(Array.isArray(assistant.content), "expected assistant content blocks");
     const text: unknown = assistant.content[0];
     assert.ok(text !== null && typeof text === "object" && "type" in text && text.type === "text");
-    assert.ok("text" in text && typeof text.text === "string", "expected echoed RPC commands as text");
+    assert.ok("text" in text && typeof text.text === "string", "expected echoed worker commands as text");
     const lines: unknown = JSON.parse(text.text);
-    assert.ok(Array.isArray(lines), "expected an array of RPC lines");
+    assert.ok(Array.isArray(lines), "expected an array of worker lines");
     const received = lines.map((line: unknown) => {
       assert.ok(typeof line === "string");
       const command: unknown = JSON.parse(line);
@@ -98,28 +89,9 @@ describe("subagent steering handle RPC transport", () => {
       return command;
     });
 
-    // No raw "steer" RPC commands at all — they bypass the input hook.
-    assert.ok(
-      !received.some((cmd) => "type" in cmd && cmd.type === "steer"),
-      `expected no raw steer commands, got: ${JSON.stringify(received)}`,
-    );
-
-    const steered = received.find((cmd) => "message" in cmd && cmd.message === "steer me");
-    assert.ok(steered, `expected the steering message to arrive, got: ${JSON.stringify(received)}`);
-    assert.ok("type" in steered);
-    assert.equal(steered.type, "prompt");
-    assert.ok("streamingBehavior" in steered);
-    assert.equal(steered.streamingBehavior, "steer");
-
-    // Initial and resumed task prompts must also queue as steering if startup is already busy.
-    const initial = received.find(
-      (cmd) => "message" in cmd && typeof cmd.message === "string" && cmd.message.includes("test task"),
-    );
-    assert.ok(initial, "expected the initial task prompt");
-    assert.ok("type" in initial);
-    assert.equal(initial.type, "prompt");
-    assert.ok("streamingBehavior" in initial);
-    assert.equal(initial.streamingBehavior, "steer");
-    assert.ok(received.every((command) => "streamingBehavior" in command && command.streamingBehavior === "steer"));
+    assert.equal(received.length, 2);
+    const [task, steer] = received;
+    assert.ok("task" in task && task.task === true && "message" in task && String(task.message).includes("test task"));
+    assert.ok("message" in steer && steer.message === "steer me" && !("task" in steer));
   });
 });

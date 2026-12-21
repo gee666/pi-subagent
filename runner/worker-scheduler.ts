@@ -156,7 +156,7 @@ export class WorkerScheduler {
     entry.onCancel = hook;
     if (entry.controller.signal.aborted) hook();
   }
-  /** Buffer steering while admission or RPC startup is pending, without taking another slot. */
+  /** Buffer steering while admission or worker startup is pending, without taking another slot. */
   message(
     name: string,
     message: string,

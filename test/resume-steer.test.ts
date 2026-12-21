@@ -6,7 +6,7 @@ import { runAgentSubprocess } from "../runner.js";
 import { buildSubagentDetails } from "../types.js";
 import { settingsFixture } from "./helpers/settings.js";
 
-test("a resumed parent queues its startup prompt as steer when restoration is already processing", async () => {
+test("a resumed parent receives one marked task on its saved session", async () => {
   const f = settingsFixture();
   try {
     const sessionDir = path.join(f.root, "saved-parent");
@@ -22,11 +22,6 @@ test("a resumed parent queues its startup prompt as steer when restoration is al
       require('node:readline').createInterface({input:process.stdin}).on('line', line => {
         const request = JSON.parse(line);
         fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({request,args:process.argv})+'\\n');
-        if (request.streamingBehavior !== 'steer') {
-          emit({type:'response',command:'prompt',id:request.id,success:false,
-            error:"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message."});
-          return;
-        }
         emit({type:'response',command:'prompt',id:request.id,success:true});
         emit({type:'turn_start'});
         emit({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'resumed safely'}],stopReason:'stop'}});
@@ -51,7 +46,7 @@ test("a resumed parent queues its startup prompt as steer when restoration is al
     assert.equal(result.exitCode, 0, result.errorMessage);
     assert.doesNotMatch(result.stderr, /already processing|prompt rejected/);
     const record = JSON.parse(fs.readFileSync(log, "utf8").trim());
-    assert.equal(record.request.streamingBehavior, "steer");
+    assert.equal(record.request.task, true);
     assert.equal(record.args.includes("--session"), true);
   } finally {
     f.close();

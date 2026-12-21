@@ -6,9 +6,8 @@ import {
   encodeLeadMessage,
   isLeadMessage,
   LEAD_MESSAGE_EVENT_TYPE,
-  LEAD_MESSAGE_STDERR_PREFIX,
+  isLeadMessageEvent,
   MAX_LEAD_MESSAGE_CHARS,
-  parseLeadMessageStderrLine,
 } from "../runner/lead-message.js";
 
 import { SUBAGENT_DEPTH_ENV } from "../runner/constants.js";
@@ -28,20 +27,10 @@ function setChildDepth(t: { after(fn: () => void): void }, value: string | undef
 test("lead message codec preserves text, escapes line breaks, and rejects malformed records", () => {
   const message = " findings 😀 終\nsecond line\r\n\u0000 ";
   const wire = encodeLeadMessage(message);
-  assert.equal(wire.split("\n").length, 3);
-  assert.deepEqual(parseLeadMessageStderrLine(wire.trim()), { type: LEAD_MESSAGE_EVENT_TYPE, message });
-  assert.equal(parseLeadMessageStderrLine(JSON.stringify({ type: LEAD_MESSAGE_EVENT_TYPE, message })), undefined);
-  for (const payload of ["{", "null", "[]", "{}", '{"type":"other","message":"hello"}']) {
-    assert.equal(parseLeadMessageStderrLine(LEAD_MESSAGE_STDERR_PREFIX + payload), undefined);
-  }
+  assert.equal(wire.split("\n").length, 2);
+  assert.deepEqual(JSON.parse(wire), { type: LEAD_MESSAGE_EVENT_TYPE, message });
   for (const message of [null, 1, {}, "", " \n\t", "x".repeat(MAX_LEAD_MESSAGE_CHARS + 1)]) {
-    assert.equal(isLeadMessage(message), false);
-    assert.equal(
-      parseLeadMessageStderrLine(
-        LEAD_MESSAGE_STDERR_PREFIX + JSON.stringify({ type: LEAD_MESSAGE_EVENT_TYPE, message }),
-      ),
-      undefined,
-    );
+    assert.equal(isLeadMessageEvent({ type: LEAD_MESSAGE_EVENT_TYPE, message }), false);
   }
   assert.ok(isLeadMessage("x".repeat(MAX_LEAD_MESSAGE_CHARS)));
   assert.throws(() => encodeLeadMessage(" "), /non-whitespace/);
@@ -58,7 +47,7 @@ test("registration exposes message_lead_agent without requiring delegation tools
   assert.equal(registered, "message_lead_agent");
 });
 
-test("message tool writes a single prefixed notification and returns after the local flush", async (t) => {
+test("message tool writes a single channel notification and returns after the local flush", async (t) => {
   setChildDepth(t, "1");
   const writes: string[] = [];
   let flushed: (() => void) | undefined;
@@ -67,7 +56,7 @@ test("message tool writes a single prefixed notification and returns after the l
     flushed = callback;
     return true;
   });
-  const tool = createLeadMessageTool();
+  const tool = createLeadMessageTool({ workerOutput: process.stderr });
   const promise = tool.execute("id", { message: "progress\n😀" }, undefined, undefined, ctx);
   assert.deepEqual(writes, [encodeLeadMessage("progress\n😀")]);
   assert.ok(flushed);
@@ -103,7 +92,13 @@ test("message tool reports local write failures instead of claiming delivery", a
     return false;
   });
   await assert.rejects(
-    createLeadMessageTool().execute("id", { message: "hello" }, undefined, undefined, ctx),
+    createLeadMessageTool({ workerOutput: process.stderr }).execute(
+      "id",
+      { message: "hello" },
+      undefined,
+      undefined,
+      ctx,
+    ),
     /pipe closed/,
   );
 });

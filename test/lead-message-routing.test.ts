@@ -13,7 +13,7 @@ const toolUrl = new URL("../extension/lead-message-tool.ts", import.meta.url).hr
 const childCode = `
   process.stdin.once("data", async () => {
     const {createLeadMessageTool} = await import(${JSON.stringify(toolUrl)});
-    await createLeadMessageTool().execute("notify", {message: "child finding"}, undefined, undefined, {});
+    await createLeadMessageTool({workerOutput:process.stdout}).execute("notify", {message: "child finding"}, undefined, undefined, {});
     process.stdout.write(JSON.stringify({type: "message_end", message: {role: "assistant", content: "done", stopReason: "stop"}}) + "\\n");
     process.stdout.write(JSON.stringify({type: "agent_settled"}) + "\\n");
   });
@@ -95,7 +95,7 @@ test(
         onLeadMessage: (message) => { received.push(message); },
         makeDetails: () => { throw new Error("no details expected"); },
       }, result, [], "nested task", 0, () => {});
-      await createLeadMessageTool().execute("notify", {message: "own message to upstream"}, undefined, undefined, {});
+      await createLeadMessageTool({workerOutput:process.stdout}).execute("notify", {message: "own message to upstream"}, undefined, undefined, {});
       process.stdout.write(JSON.stringify({type: "message_end", message: {role: "assistant", content: JSON.stringify(received), stopReason: "stop"}}) + "\\n");
       process.stdout.write(JSON.stringify({type: "agent_settled"}) + "\\n");
     });

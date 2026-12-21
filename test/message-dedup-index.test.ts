@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { processRpcEvent } from "../runner/events.js";
+import { processWorkerEvent } from "../runner/events.js";
 import { appendUniqueMessage } from "../runner/message-index.js";
 import type { TranscriptMessage } from "../types/transcript.js";
 import { makeRunningResult } from "./helpers/results.js";
@@ -60,7 +60,7 @@ test("fingerprint dedup preserves the historical equality projection and JSON or
   const result = makeRunningResult();
   for (const message of candidates) {
     if (!expected.some((existing) => oldKey(existing) === oldKey(message))) expected.push(message);
-    assert.equal(processRpcEvent({ type: "message_end", message }, result), true);
+    assert.equal(processWorkerEvent({ type: "message_end", message }, result), true);
     assert.deepEqual(result.messages, expected);
   }
   assert.equal(result.usage.turns, expected.filter((message) => message.role === "assistant").length);
@@ -69,21 +69,21 @@ test("fingerprint dedup preserves the historical equality projection and JSON or
 test("resumed histories, external appends and replacement arrays are indexed", () => {
   const first = { role: "user", content: "resumed" };
   const result = makeRunningResult({ messages: [first] });
-  processRpcEvent({ type: "message_end", message: { ...first } }, result);
+  processWorkerEvent({ type: "message_end", message: { ...first } }, result);
   assert.equal(result.messages.length, 1);
 
   const second = { role: "user", content: "external" };
   const third = { role: "user", content: "external too" };
   result.messages.push(second, third);
-  processRpcEvent({ type: "message_end", message: { ...third } }, result);
-  processRpcEvent({ type: "message_end", message: { ...second } }, result);
+  processWorkerEvent({ type: "message_end", message: { ...third } }, result);
+  processWorkerEvent({ type: "message_end", message: { ...second } }, result);
   assert.deepEqual(result.messages, [first, second, third]);
 
   result.messages = [...result.messages];
-  processRpcEvent({ type: "message_end", message: { ...first } }, result);
+  processWorkerEvent({ type: "message_end", message: { ...first } }, result);
   assert.equal(result.messages.length, 3);
   result.messages = [];
-  processRpcEvent({ type: "message_end", message: first }, result);
+  processWorkerEvent({ type: "message_end", message: first }, result);
   assert.deepEqual(result.messages, [first]);
 });
 
@@ -104,7 +104,7 @@ test("legacy and current duplicate events share the index and still retire neste
   const message = { role: "toolResult", toolName: "subagents", toolCallId: "call", content: [] };
   for (const type of ["tool_result_end", "message_end", "tool_result_end"]) {
     result.liveNestedSubagents = { call: details };
-    assert.equal(processRpcEvent({ type, message: { ...message } }, result), true);
+    assert.equal(processWorkerEvent({ type, message: { ...message } }, result), true);
     assert.equal(result.messages.length, 1);
     assert.equal(result.liveNestedSubagents.call, undefined);
   }
@@ -122,10 +122,10 @@ test("distinct append-only messages serialize once each, including resumed histo
     },
   });
   const result = makeRunningResult({ messages: Array.from({ length: 200 }, (_, id) => message(id)) });
-  for (let id = 200; id < 600; id++) processRpcEvent({ type: "message_end", message: message(id) }, result);
+  for (let id = 200; id < 600; id++) processWorkerEvent({ type: "message_end", message: message(id) }, result);
   assert.equal(result.messages.length, 600);
   assert.equal(serialized, 600, "no previous message should be serialized again for distinct additions");
-  processRpcEvent({ type: "message_end", message: message(599) }, result);
+  processWorkerEvent({ type: "message_end", message: message(599) }, result);
   assert.equal(result.messages.length, 600);
   assert.equal(serialized, 602, "duplicates compare only their matching fingerprint bucket");
 });
@@ -137,8 +137,8 @@ test("id equality does not serialize content and the index is absent from durabl
     },
   };
   const result = makeRunningResult();
-  processRpcEvent({ type: "message_end", message: { role: "user", id: "large".repeat(10000), content } }, result);
-  processRpcEvent({ type: "message_end", message: { role: "custom", id: "large".repeat(10000), content } }, result);
+  processWorkerEvent({ type: "message_end", message: { role: "user", id: "large".repeat(10000), content } }, result);
+  processWorkerEvent({ type: "message_end", message: { role: "custom", id: "large".repeat(10000), content } }, result);
   assert.equal(result.messages.length, 1);
   result.messages[0].content = "serializable";
   assert.deepEqual(Object.keys(JSON.parse(JSON.stringify(result))), Object.keys(result));

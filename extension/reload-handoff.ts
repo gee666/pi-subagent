@@ -89,6 +89,8 @@ function rebindState(previous: ExtensionState, pi: ExtensionAPI): ExtensionState
   const fresh = createExtensionState(pi);
   const live: Partial<ExtensionState> = {
     reloadHandoff: previous.reloadHandoff,
+    workerConnection: previous.workerConnection,
+    workerOutput: previous.workerOutput,
     backgroundJobs: previous.backgroundJobs,
     pendingCompletionDeliveries: previous.pendingCompletionDeliveries,
     pendingCompletionInterrupts: previous.pendingCompletionInterrupts,

@@ -43,7 +43,7 @@ export function registerToolsWithConfig(
   if (!force && !settingsChanged && !presetsChanged && sameToolPrompts(state.configuredToolPrompts, nextToolPrompts))
     return;
   state.configuredToolPrompts = nextToolPrompts;
-  if (state.currentDepth > 0 && !state.disabled) registerLeadMessageTool(state.pi);
+  if (state.currentDepth > 0 && !state.disabled) registerLeadMessageTool(state.pi, state);
   // Main agents can always reach external agents, even with delegation disabled.
   const externalMessaging = state.currentDepth === 0 && !state.disabled;
   if (externalMessaging) {

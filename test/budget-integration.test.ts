@@ -11,15 +11,10 @@ import { findPersistedBudget, readBudget, SUBAGENT_BUDGET_CUSTOM_TYPE, type Suba
 import { readNamesRegistry, SUBAGENT_NAMES_CUSTOM_TYPE } from "../names.js";
 import { simulatedTreeWorker } from "./helpers/tree-concurrency.js";
 
-function workspace(): string {
-  fs.mkdirSync(path.join(process.cwd(), "tmp"), { recursive: true });
-  return fs.mkdtempSync(path.join(process.cwd(), "tmp", "budget-integration-"));
-}
-
 async function withSetup(
   run: (dir: string, log: string, parent: ReturnType<typeof simulatedTreeWorker>) => Promise<void>,
 ) {
-  const dir = workspace();
+  const dir = fs.mkdtempSync(path.resolve("tmp/budget-integration-"));
   const parent = simulatedTreeWorker(path.join(dir, "concurrency"));
   const log = path.join(dir, "launches.jsonl");
   const variables: Record<string, string> = {
@@ -37,8 +32,7 @@ async function withSetup(
   fs.writeFileSync(
     script,
     `
-    const fs = require('node:fs');
-    const path = require('node:path');
+    const fs = require('node:fs'), path = require('node:path');
     const readline = require('node:readline');
     const args = process.argv;
     const session = args[args.indexOf('--session-dir') + 1];
