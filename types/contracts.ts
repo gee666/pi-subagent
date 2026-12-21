@@ -14,6 +14,8 @@ export const STOP_SUBAGENT_TOOL_NAME = "stop_subagent";
 export const DISCOVER_EXTERNAL_AGENTS_TOOL_NAME = "discover_external_agents";
 export const SUBAGENT_COMPLETION_TYPE = "subagent_completion";
 export const SUBAGENT_MESSAGE_TYPE = "subagent_message";
+export const EXTERNAL_AGENT_MESSAGE_TYPE = "external_agent_message";
+export const LEAD_MESSAGE_TYPE = "lead_agent_message";
 
 /** Matches the launch tool, current or legacy ("subagents" / "subagent"). */
 export function isSubagentLaunchToolName(name: unknown): boolean {

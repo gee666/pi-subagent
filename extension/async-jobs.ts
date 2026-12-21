@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { SUBAGENT_COMPLETION_TYPE, SUBAGENT_MESSAGE_TYPE } from "../types.js";
+import { EXTERNAL_AGENT_MESSAGE_TYPE, SUBAGENT_COMPLETION_TYPE, SUBAGENT_MESSAGE_TYPE } from "../types.js";
 import type { ProgressUpdate } from "./contracts.js";
 import type { ExtensionState } from "./state.js";
 import { deferDuringReload, updateCombinedUsageStatus } from "./runtime.js";
@@ -130,7 +130,7 @@ export function registerAsyncDeliveryEvents(state: ExtensionState): void {
 
 export function notifyLead(
   state: ExtensionState,
-  content: string,
+  content: string | { external: string },
   generation = state.lifecycleGeneration,
   interruptEpoch = state.interruptEpoch ?? 0,
 ): void {
@@ -141,13 +141,13 @@ export function notifyLead(
     (state.interruptEpoch ?? 0) !== interruptEpoch
   )
     return;
-  // Custom messages use Pi\'s distinct customMessageBg instead of userMessageBg.
+  const message =
+    typeof content === "string"
+      ? { customType: SUBAGENT_MESSAGE_TYPE, content }
+      : { customType: EXTERNAL_AGENT_MESSAGE_TYPE, content: content.external };
   state.pi.sendMessage(
-    { customType: SUBAGENT_MESSAGE_TYPE, content, display: true, details: undefined },
-    {
-      deliverAs: "steer",
-      triggerTurn: true,
-    },
+    { ...message, display: true, details: undefined },
+    { deliverAs: "steer", triggerTurn: true },
   );
   state.onBackgroundChanged?.(true);
 }

@@ -58,7 +58,7 @@ function poll(state: ExtensionState, generation: number): void {
       return;
     }
     for (const message of takeExternalMessages(main.dir, main.record))
-      notifyLead(state, formatExternalMessage(message), generation);
+      notifyLead(state, { external: formatExternalMessage(message) }, generation);
   } catch (error) {
     console.warn("[pi-subagent] External agent inbox check failed:", error);
   }

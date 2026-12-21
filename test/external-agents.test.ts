@@ -226,6 +226,7 @@ test(
         String(message.content).includes("I am using port 3000."),
       );
       assert.ok(delivered, "the recipient receives the message");
+      assert.equal(delivered.message.customType, "external_agent_message");
       assert.deepEqual(delivered.options, { deliverAs: "steer", triggerTurn: true });
       assert.match(String(delivered.message.content), /^Message from external agent "\S+" \(cwd: .+\):/);
 
