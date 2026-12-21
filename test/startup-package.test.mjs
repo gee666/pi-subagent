@@ -157,7 +157,7 @@ test("the unpacked bundle launches the caller's runtime entry, never startup.js"
   const log = path.join(f.root, "children.jsonl");
   const host = path.join(repo, "test/fixtures/startup-runtime.mjs");
   const output = run(process.execPath, ["--import", "tsx/esm", host, path.join(f.packageRoot, "startup.js"), project], {
-    env: { ...f.env, STARTUP_CHILD_LOG: log },
+    env: { ...f.env, PI_SUBAGENT_SHELLFOX: "off", STARTUP_CHILD_LOG: log },
   });
   assert.match(output, /packed child runtime verified/);
   const children = readFileSync(log, "utf8")
