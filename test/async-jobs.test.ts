@@ -85,6 +85,21 @@ function protocol() {
   return { stops: () => stops, emit: (event: object) => handle(JSON.stringify(event)) };
 }
 
+test("a pending contact note survives a compact broker result and changes only the completion notice", async (t) => {
+  const f = fixture(t);
+  const result = makeResult({ pendingDirectContact: true, name: "Roxana", finalOutput: "Ready" });
+  const compact = buildSubagentDetails("single", "spawn", null, [result]).results[0];
+  assert.equal(compact.pendingDirectContact, true);
+  publishCompletion(f.state, compact, f.state.lifecycleGeneration);
+  await delay(10);
+  assert.equal(f.sent.length, 1);
+  assert.equal(
+    f.sent[0].content,
+    "Subagent Roxana finished:\nReady\n\n(The user communicated directly with this subagent.)",
+  );
+  assert.equal(compact.finalOutput, "Ready");
+});
+
 test("completion keepalive spans scheduling, enqueueing, and consumption before settlement", async (t) => {
   const f = fixture(t);
   const p = protocol();

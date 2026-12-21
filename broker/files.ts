@@ -139,14 +139,16 @@ export async function watchBrokerJob(
       for (const file of fs.readdirSync(leads)) {
         if (!file.endsWith(".json") || seen.has(file)) continue;
         seen.add(file);
-        const location = path.join(leads,file);
-        const event: unknown = JSON.parse(fs.readFileSync(location, "utf8"));
-        if (!event || typeof event!=="object" || !("message" in event) || typeof event.message!=="string") continue;
-        const user = "source" in event && event.source==="user";
-        if (parent?.status === "running" && parent.pid === process.pid && (user || ("ownerPid" in event && event.ownerPid === process.pid))) {
+        const event: unknown = JSON.parse(fs.readFileSync(path.join(leads, file), "utf8"));
+        if (!event || typeof event !== "object" || !("message" in event) || typeof event.message !== "string") continue;
+        if ("source" in event && event.source === "user") continue;
+        if (
+          parent?.status === "running" &&
+          parent.pid === process.pid &&
+          "ownerPid" in event &&
+          event.ownerPid === process.pid
+        )
           onLead(event.message);
-          if(user) fs.rmSync(location,{force:true});
-        } else if(user) seen.delete(file);
       }
     }
     const result = readBrokerResult(endpoint, id);

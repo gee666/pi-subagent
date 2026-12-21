@@ -31,7 +31,7 @@ test("only the authenticated worker receives queued instructions or publishes ev
   worker.destroy();
 });
 
-test("a user turn invalidates pending exit and informs the immediate parent once", () => {
+test("a user turn invalidates pending exit without notifying the parent", () => {
   const state: AttemptState = {
     resolved: false,
     receivedFirstEvent: true,
@@ -47,8 +47,8 @@ test("a user turn invalidates pending exit and informs the immediate parent once
     state,
     result: makeRunningResult(),
     promptRequestId: "first",
-    onLeadMessage: (message, source) => {
-      notices.push({ message, source });
+    onLeadMessage: (message) => {
+      notices.push(message);
     },
     confirmIdle: (epoch) => epochs.push(epoch),
     emitUpdate() {},
@@ -69,5 +69,5 @@ test("a user turn invalidates pending exit and informs the immediate parent once
   emit("finished");
   assert.deepEqual(epochs, [1, 3]);
   assert.equal(stopped, 1);
-  assert.deepEqual(notices, [{ message: "Direct user input received:\nchange it", source: "user" }]);
+  assert.deepEqual(notices, []);
 });

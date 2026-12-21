@@ -194,6 +194,30 @@ test("legacy commands use stable mtime order before logged requests", async () =
   }
 });
 
+test("brokered reports attach the sender's contact note, not the recipient's", async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  assert.equal(f.store.claim(f.target), "running");
+  const received: string[] = [];
+  f.handles.set(f.owner, {
+    steer(message) {
+      received.push(message);
+    },
+  });
+  f.handles.set(f.target, {
+    steer() {
+      assert.fail("wrong recipient");
+    },
+    async reportToParent(message, deliver) {
+      return (await deliver(message + " (contact)")) !== false;
+    },
+  });
+  const sent = sendBrokerLead(f.endpoint, f.target, "done");
+  f.poll();
+  assert.equal(await sent, true);
+  assert.deepEqual(received, ["Message from subagent target:\ndone (contact)"]);
+});
+
 test("lead shares target ordering and canceled first sender cannot block later commands or overwrite rejection", async () => {
   const f = fixture();
   let accept!: (accepted: boolean) => void;

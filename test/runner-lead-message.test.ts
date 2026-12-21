@@ -90,7 +90,7 @@ test("notification callback throws and rejections do not break child stream hand
     const p = protocol(callback);
     assert.doesNotThrow(() => p.handle(notification("hello")));
     p.handle(JSON.stringify({ type: "turn_start" }));
-    await Promise.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
     assert.match(p.result.stderr, /Lead message callback failed/);
     assert.equal(p.result.turnInProgress, true);
     assert.equal(p.result.stopReason, undefined);

@@ -129,16 +129,12 @@ async function execute(root: RootBroker, spec: BrokerJobSpec, controller: AbortC
         const activity = root.activity.get(spec.token);
         if (activity) activity.idle = waiting;
       },
-      onLeadMessage: (message, source) => {
+      onLeadMessage: (message) => {
         const parent = root.store.get(spec.ownerToken);
-        if (!parent) return;
-        const live = parent.status === "running" && parent.pid && root.store.isProcessAlive(parent);
-        if (source !== "user" && !live) return;
-        // Human instructions follow the logical parent through parking, never the root supervisor.
-        const file = path.join(root.endpoint.directory,"leads",spec.id,randomUUID());
-        writeExclusive(file+".tmp", {ownerPid:parent.pid, source, message});
-        fs.renameSync(file+".tmp",file+".json");
-        if(source === "user" && parent.status === "suspended") root.store.requestWake(spec.ownerToken);
+        if (parent?.status !== "running" || !parent.pid || !root.store.isProcessAlive(parent)) return;
+        const file = path.join(root.endpoint.directory, "leads", spec.id, randomUUID());
+        writeExclusive(file + ".tmp", { ownerPid: parent.pid, message });
+        fs.renameSync(file + ".tmp", file + ".json");
       },
     });
     if (spec.submittedAt !== undefined) result.submittedAt = spec.submittedAt;

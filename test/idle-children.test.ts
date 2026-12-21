@@ -43,6 +43,26 @@ function fixture(onLeadMessage?: (message: string) => void | Promise<void>) {
   return { state, result, notifications, event, handle, stopped: () => stopped };
 }
 
+test("direct input stays quiet until an explicit report, once per conversation", async () => {
+  const f = fixture();
+  f.event({ type: "subagent_background", running: 1 });
+  f.event({ type: "user_steer", message: "legacy text must stay private" });
+  f.event({ type: "user_steer" });
+  f.event({ type: "agent_settled" });
+  assert.equal(f.handle.isIdle?.(), true);
+  assert.deepEqual(f.notifications, []);
+  f.event({ type: "subagent_lead_message", message: "first" });
+  f.event({ type: "subagent_lead_message", message: "second" });
+  const note = "\n\n(The user communicated directly with this subagent.)";
+  assert.deepEqual(f.notifications, ["first" + note, "second"]);
+  f.event({ type: "user_steer" });
+  assert.ok(f.handle.reportToParent);
+  assert.equal(await f.handle.reportToParent("not sent", () => false), false);
+  f.event({ type: "subagent_lead_message", message: "third" });
+  assert.deepEqual(f.notifications, ["first" + note, "second", "third" + note]);
+  assert.equal(f.result.pendingDirectContact, undefined);
+});
+
 test("a settled parent reports idle with its own answer, then finishes only after its descendants", () => {
   const f = fixture();
   f.event({ type: "subagent_background", running: 2 });

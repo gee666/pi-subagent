@@ -95,6 +95,8 @@ export interface SingleResult {
   idle?: boolean;
   /** Checkpointed parent has exited to make room for its children. Not a final result. */
   parked?: boolean;
+  /** The next explicit report or completion should mention direct contact, never its contents. */
+  pendingDirectContact?: boolean;
   /** Most recent semantic activity in this agent's entire live run. */
   lastActionAt?: number;
   exitCode: number;

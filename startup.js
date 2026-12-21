@@ -445,6 +445,7 @@ function compactSingleResultForDurableDetails(result) {
     completedTurns: result.completedTurns ?? 0,
     finalOutput: result.finalOutput ?? getFinalOutput(result.messages ?? []),
     subtreeUsageSummary: result.subtreeUsageSummary ? withSubagentIdentities(result.subtreeUsageSummary, [result]) : buildUsageSummary([result]),
+    ...result.pendingDirectContact ? { pendingDirectContact: true } : {},
     ...result.name !== void 0 ? { name: result.name } : {},
     ...result.intelligence !== void 0 ? { intelligence: result.intelligence } : {},
     ...result.startedAt !== void 0 ? { startedAt: result.startedAt } : {},
@@ -7727,14 +7728,11 @@ async function watchBrokerJob(endpoint, id, signal, onLead, onUpdate) {
       for (const file of fs19.readdirSync(leads)) {
         if (!file.endsWith(".json") || seen.has(file)) continue;
         seen.add(file);
-        const location = path20.join(leads, file);
-        const event = JSON.parse(fs19.readFileSync(location, "utf8"));
+        const event = JSON.parse(fs19.readFileSync(path20.join(leads, file), "utf8"));
         if (!event || typeof event !== "object" || !("message" in event) || typeof event.message !== "string") continue;
-        const user = "source" in event && event.source === "user";
-        if (parent?.status === "running" && parent.pid === process.pid && (user || "ownerPid" in event && event.ownerPid === process.pid)) {
+        if ("source" in event && event.source === "user") continue;
+        if (parent?.status === "running" && parent.pid === process.pid && "ownerPid" in event && event.ownerPid === process.pid)
           onLead(event.message);
-          if (user) fs19.rmSync(location, { force: true });
-        } else if (user) seen.delete(file);
       }
     }
     const result = readBrokerResult(endpoint, id);
@@ -7892,8 +7890,11 @@ function processBrokerCommands(endpoint, store, handles) {
         const settings = parseModelSwitch(request.settings);
         return settings && handle.setModel ? handle.setModel(settings) : false;
       }
-      return handle.steer(lead ? `Message from subagent ${sender.name}:
-${request.message}` : request.message);
+      if (!lead || !sender) return handle.steer(request.message);
+      const deliver = (message) => handle.steer(`Message from subagent ${sender.name}:
+${message}`);
+      const worker = handles.get(sender.token);
+      return worker?.reportToParent ? worker.reportToParent(request.message, deliver) : deliver(request.message);
     }).then(
       (accepted) => finish(accepted !== false),
       () => finish(false)
@@ -8326,6 +8327,37 @@ async function stopBackgroundJobs(state) {
   if (generation === state.lifecycleGeneration) emitBackgroundCount(state);
 }
 
+// runner/lead-message.ts
+function withContactNote(result, message) {
+  return result.pendingDirectContact ? message + "\n\n(The user communicated directly with this subagent.)" : message;
+}
+async function reportToParent(result, message, deliver) {
+  const report = withContactNote(result, message);
+  const claimed = result.pendingDirectContact;
+  delete result.pendingDirectContact;
+  let accepted = false;
+  try {
+    accepted = await deliver(report) !== false;
+    return accepted;
+  } finally {
+    if (claimed && !accepted) result.pendingDirectContact = true;
+  }
+}
+var LEAD_MESSAGE_EVENT_TYPE = "subagent_lead_message";
+var MAX_LEAD_MESSAGE_CHARS = 16384;
+function isLeadMessage(message) {
+  return typeof message === "string" && message.length <= MAX_LEAD_MESSAGE_CHARS && message.trim().length > 0;
+}
+function isLeadMessageEvent(event) {
+  return isRecord(event) && event.type === LEAD_MESSAGE_EVENT_TYPE && isLeadMessage(event.message);
+}
+function encodeLeadMessage(message) {
+  if (!isLeadMessage(message)) {
+    throw new Error(`Message must contain non-whitespace text and be at most ${MAX_LEAD_MESSAGE_CHARS} characters.`);
+  }
+  return JSON.stringify({ type: LEAD_MESSAGE_EVENT_TYPE, message }) + "\n";
+}
+
 // extension/completion.ts
 function explicitlyStopped(state, result) {
   const submittedAt = result.submittedAt ?? result.startedAt;
@@ -8344,8 +8376,11 @@ function publishCompletion(state, result, generation, executionKey, brokerJobId,
   const failed2 = isResultError(result);
   const output = failed2 ? result.errorMessage || result.stderr || getFinalOutput(result.messages, result.finalOutput) : getFinalOutput(result.messages, result.finalOutput);
   const stored = failed2 && !result.errorMessage && result.stderr ? { ...result, errorMessage: result.stderr } : result;
-  const content = `Subagent ${result.name ?? result.agent} ${failed2 ? "failed" : "finished"}:
-${output || "(no output)"}`;
+  const content = withContactNote(
+    result,
+    `Subagent ${result.name ?? result.agent} ${failed2 ? "failed" : "finished"}:
+${output || "(no output)"}`
+  );
   const details = Object.assign(
     buildSubagentDetails("single", DEFAULT_DELEGATION_MODE, null, [stored]),
     executionKey ? { asyncJobId: executionKey.jobId, asyncTaskIndex: executionKey.taskIndex } : {},
@@ -9053,15 +9088,12 @@ async function execute(root, spec, controller) {
         const activity = root.activity.get(spec.token);
         if (activity) activity.idle = waiting;
       },
-      onLeadMessage: (message, source) => {
+      onLeadMessage: (message) => {
         const parent = root.store.get(spec.ownerToken);
-        if (!parent) return;
-        const live = parent.status === "running" && parent.pid && root.store.isProcessAlive(parent);
-        if (source !== "user" && !live) return;
+        if (parent?.status !== "running" || !parent.pid || !root.store.isProcessAlive(parent)) return;
         const file = path25.join(root.endpoint.directory, "leads", spec.id, randomUUID8());
-        writeExclusive(file + ".tmp", { ownerPid: parent.pid, source, message });
+        writeExclusive(file + ".tmp", { ownerPid: parent.pid, message });
         fs25.renameSync(file + ".tmp", file + ".json");
-        if (source === "user" && parent.status === "suspended") root.store.requestWake(spec.ownerToken);
       }
     });
     if (spec.submittedAt !== void 0) result.submittedAt = spec.submittedAt;
@@ -9225,24 +9257,6 @@ var AttemptParking = class {
 
 // runner/protocol.ts
 import { createHash as createHash5 } from "node:crypto";
-
-// runner/lead-message.ts
-var LEAD_MESSAGE_EVENT_TYPE = "subagent_lead_message";
-var MAX_LEAD_MESSAGE_CHARS = 16384;
-function isLeadMessage(message) {
-  return typeof message === "string" && message.length <= MAX_LEAD_MESSAGE_CHARS && message.trim().length > 0;
-}
-function isLeadMessageEvent(event) {
-  return isRecord(event) && event.type === LEAD_MESSAGE_EVENT_TYPE && isLeadMessage(event.message);
-}
-function encodeLeadMessage(message) {
-  if (!isLeadMessage(message)) {
-    throw new Error(`Message must contain non-whitespace text and be at most ${MAX_LEAD_MESSAGE_CHARS} characters.`);
-  }
-  return JSON.stringify({ type: LEAD_MESSAGE_EVENT_TYPE, message }) + "\n";
-}
-
-// runner/protocol.ts
 function createSteeringHandle(options) {
   const { state, result, promptRequestId, sendWorker, settleDeferred } = options;
   const pending2 = state.pendingSteeringRequests ??= /* @__PURE__ */ new Map();
@@ -9266,6 +9280,7 @@ function createSteeringHandle(options) {
     if (!sendWorker({ ...command, id })) complete(false);
   });
   return {
+    reportToParent: (message, deliver) => reportToParent(result, message, deliver),
     async setModel({ provider, modelId, thinking }) {
       if (!await call({ type: "set_model", provider, modelId })) return false;
       return thinking === void 0 || call({ type: "set_thinking_level", level: thinking });
@@ -9317,16 +9332,17 @@ function createProtocolHandler(options) {
       options.onWaitingForChildren?.(false);
       state.pendingAgentSettled = false;
     }
-    if (isLeadMessageEvent(event) || event.type === "user_steer" && typeof event.message === "string") {
-      if (state.resolved) return;
+    if (event.type === "user_steer") {
+      result.pendingDirectContact = true;
       result.lastActionAt = Date.now();
-      const reportError = () => appendBoundedStderr(result, "[pi-subagent] Lead message callback failed.\n");
-      try {
-        const notification = isLeadMessageEvent(event) ? options.onLeadMessage?.(event.message) : options.onLeadMessage?.(`Direct user input received:
-${event.message}`, "user");
-        void Promise.resolve(notification).catch(reportError);
-      } catch {
-        reportError();
+      return;
+    }
+    if (isLeadMessageEvent(event)) {
+      result.lastActionAt = Date.now();
+      if (options.onLeadMessage) {
+        void reportToParent(result, event.message, options.onLeadMessage).catch(
+          () => appendBoundedStderr(result, "[pi-subagent] Lead message callback failed.\n")
+        );
       }
       return;
     }
@@ -9386,7 +9402,8 @@ ${event.message}`, "user");
         const output = getFinalOutput(result.messages, result.finalOutput) || "(no output)";
         const reportError = () => appendBoundedStderr(result, "[pi-subagent] Idle notification failed.\n");
         try {
-          void Promise.resolve(options.onLeadMessage?.(`Idle, waiting for children.
+          if (!result.pendingDirectContact)
+            void Promise.resolve(options.onLeadMessage?.(`Idle, waiting for children.
 ${output}`)).catch(reportError);
         } catch {
           reportError();
@@ -13582,7 +13599,7 @@ function registerWorker(state) {
       if (event.source !== "interactive" || decodeNestedBroadcast(event.text)) return;
       if (closing) return { action: "handled" };
       epoch++;
-      emit({ type: "user_steer", message: event.text });
+      emit({ type: "user_steer" });
     });
     pi.on("session_before_switch", () => ({ cancel: true }));
     pi.on("session_before_fork", () => ({ cancel: true }));
@@ -13604,7 +13621,9 @@ function registerWorker(state) {
     emit(event);
   });
   pi.on("turn_end", (event) => emit({ type: event.type, message: event.message }));
-  pi.on("message_end", emit);
+  pi.on("message_end", (event) => {
+    if (event.message.role !== "user") emit(event);
+  });
   pi.on("message_update", () => emit({ type: "message_update" }));
   pi.on("tool_execution_start", emit);
   pi.on("tool_execution_update", () => emit({ type: "tool_execution_update" }));

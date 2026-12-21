@@ -4,7 +4,7 @@ import { isRecord } from "../types/records.js";
 import { parseWorkerEvent, processWorkerEvent } from "./events.js";
 import { appendBoundedStderr } from "./result.js";
 import type { AttemptState } from "./attempt-state.js";
-import { isLeadMessageEvent } from "./lead-message.js";
+import { isLeadMessageEvent, reportToParent } from "./lead-message.js";
 import type { ModelSwitch, RunAgentOptions, RunningSubagentHandle } from "./options.js";
 
 interface ProtocolOptions {
@@ -51,6 +51,7 @@ export function createSteeringHandle(
       if (!sendWorker({ ...command, id })) complete(false);
     });
   return {
+    reportToParent: (message, deliver) => reportToParent(result, message, deliver),
     async setModel({ provider, modelId, thinking }: ModelSwitch) {
       if (!(await call({ type: "set_model", provider, modelId }))) return false;
       return thinking === undefined || call({ type: "set_thinking_level", level: thinking });
@@ -108,18 +109,17 @@ export function createProtocolHandler(options: ProtocolOptions): (line: string) 
       state.pendingAgentSettled = false;
     }
 
-    if (isLeadMessageEvent(event) || (event.type === "user_steer" && typeof event.message === "string")) {
-      if (state.resolved) return;
+    if (event.type === "user_steer") {
+      result.pendingDirectContact = true;
       result.lastActionAt = Date.now();
-      const reportError = () => appendBoundedStderr(result, "[pi-subagent] Lead message callback failed.\n");
-      try {
-        // Notifications must not block stream draining, settlement, or subsequent messages.
-        const notification = isLeadMessageEvent(event)
-          ? options.onLeadMessage?.(event.message)
-          : options.onLeadMessage?.(`Direct user input received:\n${event.message}`, "user");
-        void Promise.resolve(notification).catch(reportError);
-      } catch {
-        reportError();
+      return;
+    }
+    if (isLeadMessageEvent(event)) {
+      result.lastActionAt = Date.now();
+      if (options.onLeadMessage) {
+        void reportToParent(result, event.message, options.onLeadMessage).catch(() =>
+          appendBoundedStderr(result, "[pi-subagent] Lead message callback failed.\n"),
+        );
       }
       return;
     }
@@ -188,7 +188,8 @@ export function createProtocolHandler(options: ProtocolOptions): (line: string) 
         const output = getFinalOutput(result.messages, result.finalOutput) || "(no output)";
         const reportError = () => appendBoundedStderr(result, "[pi-subagent] Idle notification failed.\n");
         try {
-          void Promise.resolve(options.onLeadMessage?.(`Idle, waiting for children.\n${output}`)).catch(reportError);
+          if (!result.pendingDirectContact)
+            void Promise.resolve(options.onLeadMessage?.(`Idle, waiting for children.\n${output}`)).catch(reportError);
         } catch {
           reportError();
         }

@@ -197,7 +197,10 @@ export function processBrokerCommands(
           const settings = parseModelSwitch(request.settings);
           return settings && handle.setModel ? handle.setModel(settings) : false;
         }
-        return handle.steer(lead ? `Message from subagent ${sender!.name}:\n${request.message}` : request.message);
+        if (!lead || !sender) return handle.steer(request.message);
+        const deliver = (message: string) => handle.steer(`Message from subagent ${sender.name}:\n${message}`);
+        const worker = handles.get(sender.token);
+        return worker?.reportToParent ? worker.reportToParent(request.message, deliver) : deliver(request.message);
       })
       .then(
         (accepted) => finish(accepted !== false),

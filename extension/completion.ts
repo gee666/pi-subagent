@@ -10,6 +10,7 @@ import {
 import { releaseCompletionDelivery, retainCompletionDelivery } from "./async-jobs.js";
 import { deferDuringReload, scheduleSessionTask } from "./runtime.js";
 import type { CompletionReplay, ExtensionState } from "./state.js";
+import { withContactNote } from "../runner/lead-message.js";
 import { readWorkerStops } from "../storage/worker-stops.js";
 
 function explicitlyStopped(state: ExtensionState, result: SingleResult): boolean {
@@ -39,7 +40,10 @@ export function publishCompletion(
     ? result.errorMessage || result.stderr || getFinalOutput(result.messages, result.finalOutput)
     : getFinalOutput(result.messages, result.finalOutput);
   const stored = failed && !result.errorMessage && result.stderr ? { ...result, errorMessage: result.stderr } : result;
-  const content = `Subagent ${result.name ?? result.agent} ${failed ? "failed" : "finished"}:\n${output || "(no output)"}`;
+  const content = withContactNote(
+    result,
+    `Subagent ${result.name ?? result.agent} ${failed ? "failed" : "finished"}:\n${output || "(no output)"}`,
+  );
   const details = Object.assign(
     buildSubagentDetails("single", DEFAULT_DELEGATION_MODE, null, [stored]),
     executionKey ? { asyncJobId: executionKey.jobId, asyncTaskIndex: executionKey.taskIndex } : {},

@@ -50,7 +50,7 @@ test("subagent steering uses Pi's custom-message box and still wakes idle leads"
 test("lead steering correlates requests and keeps forwarded child reports distinct", () => {
   const { state, sent } = fixture();
   sendLeadMessage(state.pi, "Check the logs", "id-1");
-  const report = "Message from subagent Ada:\nDirect user input received:\nStop here";
+  const report = "Message from subagent Ada:\nProgress report";
   sendLeadMessage(state.pi, report, "id-2");
   assert.deepEqual(
     sent.map(({ message }) => message),

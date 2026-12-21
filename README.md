@@ -26,7 +26,7 @@ pi remove npm:oira666_pi-subagent
 
 In a Shellfox terminal with subtab support, each worker opens as an interactive Pi session under its parent. Open a worker tab to read its conversation, steer it, or inspect its children and usage. The worker shows the same running names, costs and combined totals as the main session. Only the main session can change subagent settings.
 
-If you type a message in a worker tab, only its immediate parent gets a system notice with your text. Lead instructions, subagent reports, completions and external agent messages have distinct labels. They don't appear as messages from you.
+Typing in a worker tab doesn't notify its parent or forward your messages. The worker's next report to its parent, or its completion if it finishes first, includes one short note: "(The user communicated directly with this subagent.)" Lead instructions, subagent reports, completions and external agent messages have distinct labels. They don't appear as messages from you.
 
 A completed worker exits and frees its slot. Shellfox retains the screen for reading. Use `message_agent` to resume the saved conversation in a new tab. Closing a running tab stops its subtree. A waiting parent can still park without closing its children's tabs.
 

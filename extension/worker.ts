@@ -131,7 +131,7 @@ export function registerWorker(state: ExtensionState): void {
       if (event.source !== "interactive" || decodeNestedBroadcast(event.text)) return;
       if (closing) return { action: "handled" };
       epoch++;
-      emit({ type: "user_steer", message: event.text });
+      emit({ type: "user_steer" });
     });
     // Changing the session would detach the worker from its budget and saved identity.
     pi.on("session_before_switch", () => ({ cancel: true }));
@@ -156,7 +156,10 @@ export function registerWorker(state: ExtensionState): void {
     emit(event);
   });
   pi.on("turn_end", (event) => emit({ type: event.type, message: event.message }));
-  pi.on("message_end", emit);
+  pi.on("message_end", (event) => {
+    // Direct input stays in the worker's own session, including any attachments.
+    if (event.message.role !== "user") emit(event);
+  });
   pi.on("message_update", () => emit({ type: "message_update" }));
   pi.on("tool_execution_start", emit);
   pi.on("tool_execution_update", () => emit({ type: "tool_execution_update" }));

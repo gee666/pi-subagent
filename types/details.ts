@@ -73,6 +73,7 @@ export function compactSingleResultForDurableDetails(result: SingleResult): Sing
     subtreeUsageSummary: result.subtreeUsageSummary
       ? withSubagentIdentities(result.subtreeUsageSummary, [result])
       : buildUsageSummary([result]),
+    ...(result.pendingDirectContact ? { pendingDirectContact: true } : {}),
     ...(result.name !== undefined ? { name: result.name } : {}),
     ...(result.intelligence !== undefined ? { intelligence: result.intelligence } : {}),
     ...(result.startedAt !== undefined ? { startedAt: result.startedAt } : {}),

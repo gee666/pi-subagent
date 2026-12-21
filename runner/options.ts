@@ -15,6 +15,8 @@ export interface RunningSubagentHandle {
   park?(): boolean;
   isSettling?(): boolean;
   isIdle?(): boolean;
+  /** Brokered reports go straight to the parent's handle, bypassing the sender's event stream. */
+  reportToParent?(message: string, deliver: RunningSubagentHandle["steer"]): Promise<boolean>;
   /** True acknowledges worker acceptance, not just a channel write. False means acceptance was not confirmed. */
   steer(message: string): boolean | void | Promise<boolean>;
   /** Switch the live worker's model, then its thinking level. True when Pi accepted both. */
@@ -63,7 +65,7 @@ export interface RunAgentOptions {
   /** Streaming update callback. */
   onUpdate?: OnUpdateCallback;
   /** Immediate-child notifications. Invoked in arrival order, never awaited by the runner. */
-  onLeadMessage?: (message: string, source?: "user") => void | Promise<void>;
+  onLeadMessage?: (message: string) => void | Promise<void>;
   /** Actual worker settlement with live child jobs, and subsequent turn restarts. */
   onWaitingForChildren?: (waiting: boolean) => void;
   /** Factory to wrap results into durable SubagentDetails. Optional .live keeps transient TUI state. */
