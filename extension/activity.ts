@@ -26,7 +26,8 @@ const caches = new WeakMap<ExtensionState, ActivityCache>();
 export function getActivitySnapshot(state: ExtensionState, now = Date.now()): ActivityEntry[] {
   const previous = caches.get(state);
   const targets = state.latestBroadcastTargets.all;
-  const endpoint = cachedBrokerEndpoint(state);
+  // Inherited endpoints belong to another process. Only the root has its live handle map.
+  const endpoint = state.currentDepth > 0 ? undefined : cachedBrokerEndpoint(state);
   const broker = endpoint ? brokerActivity(endpoint) : [];
   const brokerKey = JSON.stringify(broker);
   if (

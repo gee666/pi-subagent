@@ -339,7 +339,7 @@ export function collectCombinedUsageStatusLine(
     executions,
   );
   addUsage(parentUsage, usageSummaryToUsageStats(subagents) ?? emptyUsage());
-  const registered = registeredSubagentIds(persisted);
+  const registered = process.env.PI_SUBAGENT_INTERACTIVE === "1" ? undefined : registeredSubagentIds(persisted);
   const uniqueCount = registered?.length
     ? new Set([
         ...registered,

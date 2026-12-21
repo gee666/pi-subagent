@@ -5,7 +5,13 @@ import type { ModelSwitch } from "../runner/options.js";
 import { WORKER_TOKEN_ENV } from "../runner/tree-admission.js";
 import { branchEntries } from "../resume.js";
 import { sessionEntryMessage } from "../storage/session-entries.js";
-import { buildSubagentDetails, DEFAULT_DELEGATION_MODE } from "../types.js";
+import { trackProgress } from "./progress.js";
+import {
+  buildLiveSubagentDetails,
+  buildSubagentDetails,
+  DEFAULT_DELEGATION_MODE,
+  type SingleResult,
+} from "../types.js";
 import { startBackground, notifyLead } from "./async-jobs.js";
 import { publishCompletion } from "./completion.js";
 import type { SessionContext } from "./contracts.js";
@@ -31,6 +37,7 @@ export async function watchOwnedBrokerJob(
   endpoint: BrokerEndpoint,
   spec: BrokerJobSpec,
   signal?: AbortSignal,
+  onUpdate?: (result: SingleResult) => void,
 ) {
   const controller = new AbortController();
   let controllers = watches.get(state);
@@ -42,6 +49,7 @@ export async function watchOwnedBrokerJob(
       spec.id,
       signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
       (message) => notifyLead(state, `Message from subagent ${spec.name}:\n${message}`),
+      onUpdate,
     );
   } finally {
     controllers.delete(controller);
@@ -94,12 +102,20 @@ export async function restoreBrokerJobs(state: ExtensionState, ctx: SessionConte
       handle: brokerProxyHandle(endpoint, spec),
     });
     if (spec.resumeSession) state.activeResumeNames.add(spec.name);
+    const update = trackProgress(state, key, id, ctx);
     startBackground(
       state,
       key,
       [spec.name],
       async (signal) => {
-        const result = await watchOwnedBrokerJob(state, endpoint, spec, signal);
+        const report = (current: SingleResult) => {
+          update({
+            content: [],
+            details: buildLiveSubagentDetails("single", DEFAULT_DELEGATION_MODE, null, [current]),
+          });
+        };
+        const result = await watchOwnedBrokerJob(state, endpoint, spec, signal, report);
+        report(result);
         publishCompletion(state, result, generation, { jobId: spec.toolCallId, taskIndex: spec.taskIndex }, spec.id);
         return {
           content: [{ type: "text", text: result.finalOutput ?? "" }],
@@ -109,6 +125,7 @@ export async function restoreBrokerJobs(state: ExtensionState, ctx: SessionConte
       async () => {
         if (generation !== state.lifecycleGeneration) return;
         state.activeSubagents.delete(id);
+        state.onActivityChanged?.();
         state.activeResumeNames.delete(spec.name);
       },
     );

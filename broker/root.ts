@@ -7,8 +7,10 @@ import type { RunningSubagentHandle } from "../runner/options.js";
 import type { TreeConcurrencyStore } from "../storage/tree-concurrency.js";
 import { processIdentity } from "../storage/tree-concurrency-process.js";
 import { withSessionSettings } from "../settings.js";
-import { buildSubagentDetails, emptyUsage, type SingleResult } from "../types.js";
-import { listBrokerJobs, persistBrokerResult, writeExclusive } from "./files.js";
+import { makeDetailsFactory } from "../extension/details.js";
+import { brokerProgressWriter } from "./progress.js";
+import { emptyUsage, type SingleResult } from "../types.js";
+import { brokerPath, listBrokerJobs, persistBrokerResult, writeExclusive } from "./files.js";
 import type { BrokerEndpoint, BrokerJobSpec } from "./contracts.js";
 import { processBrokerCommands } from "./commands.js";
 import { processRegistry } from "../storage/process-registry.js";
@@ -89,6 +91,7 @@ function failed(spec: BrokerJobSpec, error: unknown): SingleResult {
   };
 }
 async function execute(root: RootBroker, spec: BrokerJobSpec, controller: AbortController): Promise<void> {
+  const progress = brokerProgressWriter(brokerPath(root.endpoint, "progress", spec.id));
   try {
     root.nested.add(spec.token);
     root.lineage.set(spec.token, { name: spec.name, parentToken: spec.ownerToken });
@@ -119,7 +122,8 @@ async function execute(root: RootBroker, spec: BrokerJobSpec, controller: AbortC
       intelligence: spec.task.intelligence,
       intelligencePresets: spec.intelligencePresets,
       rawPrompt: spec.resumeSession,
-      makeDetails: (results) => buildSubagentDetails("single", "spawn", null, results),
+      makeDetails: makeDetailsFactory(null, "spawn")("single"),
+      onUpdate: ({ details }) => progress.publish(details),
       onHandle: (handle) => registerBrokerHandle(root.endpoint, spec.token, handle),
       onWaitingForChildren: (waiting) => {
         const activity = root.activity.get(spec.token);
@@ -140,6 +144,7 @@ async function execute(root: RootBroker, spec: BrokerJobSpec, controller: AbortC
   } catch (error) {
     if (!root.closed) persistBrokerResult(root.endpoint, spec.id, failed(spec, error));
   } finally {
+    progress.dispose();
     root.handles.delete(spec.token);
     root.activity.delete(spec.token);
     root.nested.delete(spec.token);

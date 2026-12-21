@@ -60,6 +60,7 @@ For each setting, an explicitly set environment variable wins over JSON, then th
   "resume": { "disableAuto": false },
   "models": { "intelligence": true },
   "runner": {
+    "shellfox": "auto",
     "startupTimeoutMs": 120000,
     "startupRetries": 2
   }
@@ -79,6 +80,7 @@ For each setting, an explicitly set environment variable wins over JSON, then th
 | `resume.disableAuto` | `PI_SUBAGENT_DISABLE_RESUME` | `false` |
 | `models.intelligence` | `PI_SUBAGENT_INTELLIGENCE` | `true` |
 | `models.fallback` | `PI_SUBAGENT_FALLBACK_MODEL` | No configured fallback |
+| `runner.shellfox` | `PI_SUBAGENT_SHELLFOX` | `auto` |
 | `runner.startupTimeoutMs` | `PI_SUBAGENT_STARTUP_TIMEOUT` | `120000` |
 | `runner.startupRetries` | `PI_SUBAGENT_STARTUP_RETRIES` | `2` |
 | `runner.command` | `PI_SUBAGENT_PI_COMMAND` | Current runtime |
@@ -97,12 +99,25 @@ JSON `extension.disabled` disables session features after project settings resol
 
 Only user-configurable extension variables have JSON counterparts. Inherited runtime metadata stays internal: `PI_SUBAGENT_DEPTH`, `PI_SUBAGENT_STACK`, `PI_SUBAGENT_BUDGET_DIR`, `PI_SUBAGENT_NAMES_FILE`, `PI_SUBAGENT_SESSION_ROOT`, `PI_SUBAGENT_RUN_INTELLIGENCE`, `PI_SUBAGENT_CONCURRENCY_DIR`, `PI_SUBAGENT_WORKER_TOKEN`, `PI_SUBAGENT_BROKER_DIR`, and `PI_SUBAGENT_BROKER_SECRET`. OS and Pi SDK variables such as `HOME`, `PATH`, `PI_CODING_AGENT_DIR`, provider credentials, and proxy settings remain environment variables.
 
+## Shellfox worker tabs
+
+In the main session, use `/subagent:shellfox auto`, `off`, or `required` to choose how new workers run. To set a default, put `"runner": { "shellfox": "auto" }` in your config.
+
+- `auto` opens an interactive tab when Shellfox can find the parent tab. If Shellfox is unavailable or its CLI lacks `--parent` support, the worker runs in the background. An ambiguous launch failure stops the attempt rather than risking a duplicate worker.
+- `off` runs workers in the background without checking Shellfox.
+- `required` fails the launch if Shellfox cannot open a tab.
+
+The tab shows running descendants and their elapsed time. The `WITH SUBS` line combines the worker's own cost and tokens with its descendants' usage, excluding unrelated branches. Use `/subagent:expand` to inspect a named worker or `/message_subagent` to steer running workers.
+
+Only the main session can change or save settings. In a worker tab, `/subagent:settings` lists current values. Individual commands such as `/subagent:shellfox` show the value and help without accepting changes. The tab omits `/subagent:enable`, `/subagent:disable`, and `/subagent:save-settings`.
+
 ## Session settings commands
 
 Use `/subagent:settings` to list controls and their current values. Separate `/subagent:enable` and `/subagent:disable` commands avoid an ambiguous toggle. Disabling blocks new launches and resumes without stopping running workers. Whenever delegation is enabled, workers receive durable names and `message_agent` is available. Session-open recovery always requires yes/no confirmation; tree navigation never offers recovery.
 
 | Command | Setting or behavior |
 | --- | --- |
+| `/subagent:shellfox required` | Require a Shellfox tab for new workers. Other modes are `auto` and `off` |
 | `/subagent:max-total 80` | Total agent budget, including nested agents |
 | `/subagent:max-tasks-per-call 20` | Maximum tasks submitted in one call |
 | `/subagent:max-concurency 4` | Root-only session override for the shared cap of 4 live workers across the entire tree; extra launches and saved-worker resumes wait in one cross-process FIFO queue |

@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { join } from "node:path";
+import { SUBAGENT_NAMES_CUSTOM_TYPE } from "../names.js";
+import { settingsFixture } from "./helpers/settings.js";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth, type Component, type TUI } from "@earendil-works/pi-tui";
 import { updateCombinedUsageStatus } from "../extension/runtime.js";
@@ -79,6 +82,36 @@ test("usage widget stays absent for empty sessions, parent-only usage, and empty
   f.state.activeSubagentUsageSummaries.set("empty", emptyUsageSummary());
   updateCombinedUsageStatus(f.state);
   assert.equal(f.widget, undefined);
+});
+
+test("interactive tabs show their own price plus descendants, excluding the shared registry's other branches", () => {
+  const dirs = settingsFixture();
+  const previous = process.env.PI_SUBAGENT_INTERACTIVE;
+  try {
+    process.env.PI_SUBAGENT_INTERACTIVE = "1";
+    const f = fixture();
+    dirs.write(dirs.root, { version: 1, agents: { Self: {}, Other: {} } }, "names.json");
+    f.entries.push(
+      {
+        type: "custom",
+        customType: SUBAGENT_NAMES_CUSTOM_TYPE,
+        data: { namesFile: join(dirs.root, "names.json"), ownerId: "self" },
+      },
+      {
+        type: "message",
+        message: { role: "assistant", provider: "test", usage: { input: 10, cost: { total: 0.25 } } },
+      },
+    );
+    updateCombinedUsageStatus(f.state);
+    assert.match(f.widget?.render(120)[0] ?? "", /WITH SUBS: \(0\) Σ \$0\.2500/);
+    f.state.activeSubagentUsageSummaries.set("nested", { ...emptyUsageSummary(), subagentCount: 1, costUsd: 0.75 });
+    updateCombinedUsageStatus(f.state);
+    assert.match(f.widget?.render(120)[0] ?? "", /WITH SUBS: \(1\) Σ \$1\.0000/);
+  } finally {
+    if (previous === undefined) delete process.env.PI_SUBAGENT_INTERACTIVE;
+    else process.env.PI_SUBAGENT_INTERACTIVE = previous;
+    dirs.close();
+  }
 });
 
 test("live zero-cost workers show one dim line, clipped to terminal width and recolored on render", () => {

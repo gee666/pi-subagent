@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { brokerProgressReader } from "./progress.js";
 import { matchesProcess, openTreeConcurrencyStore } from "../storage/tree-concurrency.js";
 import { compactSingleResultForDurableDetails, isResultError, type SingleResult } from "../types.js";
 import type {
@@ -124,7 +125,9 @@ export async function watchBrokerJob(
   id: string,
   signal?: AbortSignal,
   onLead?: (text: string) => void,
+  onUpdate?: (result: SingleResult) => void,
 ): Promise<SingleResult> {
+  const refresh = onUpdate && brokerProgressReader(brokerPath(endpoint, "progress", id), onUpdate);
   const seen = new Set<string>();
   for (;;) {
     signal?.throwIfAborted();
@@ -143,6 +146,7 @@ export async function watchBrokerJob(
     }
     const result = readBrokerResult(endpoint, id);
     if (result) return result;
+    refresh?.();
     readManifest(endpoint);
     await delay(25, undefined, { signal });
   }

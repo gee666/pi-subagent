@@ -173,7 +173,11 @@ export function updateCombinedUsageStatus(state: ExtensionState, ctx?: SessionCo
   try {
     const line = state.disabled
       ? undefined
-      : collectCombinedUsageStatusLine(targetCtx, Array.from(state.activeSubagentUsageSummaries.values()), true);
+      : collectCombinedUsageStatusLine(
+          targetCtx,
+          Array.from(state.activeSubagentUsageSummaries.values()),
+          process.env.PI_SUBAGENT_INTERACTIVE !== "1",
+        );
     targetCtx.ui.setWidget(
       "subagent-usage",
       line

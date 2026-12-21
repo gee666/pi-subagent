@@ -6,6 +6,7 @@ import { WORKER_TOKEN_ENV } from "../runner/tree-admission.js";
 import type { SubagentModelSettings } from "../storage/name-records.js";
 import { configuredEnv, SETTING_DEFINITIONS, withSessionSettings } from "../settings.js";
 import { emptyUsage, getFinalOutput, isResultError, type SingleResult } from "../types.js";
+import { startedResult } from "./launch-result.js";
 import { publishCompletion } from "./completion.js";
 import type { ProgressUpdate } from "./contracts.js";
 import { brokerProxyHandle, inheritedBrokerEndpoint, watchOwnedBrokerJob } from "./broker-jobs.js";
@@ -65,6 +66,24 @@ export async function executeBrokerParallel(state: ExtensionState, options: Brok
     const value = configuredEnv(env, state.settings);
     if (value !== undefined) settings[env] = value;
   }
+  // Keep launch order stable: broadcast routing uses baseId + task index, even for queued siblings.
+  const live = options.tasks.map(
+    (task, index) =>
+      options.resumeResults?.[index] ??
+      startedResult(
+        task,
+        options.extras?.names?.[index],
+        options.extras?.budgets?.[index],
+        options.sessionDirs[index],
+        task.intelligence,
+      ),
+  );
+  const details = options.makeDetails(live.length === 1 ? "single" : "parallel");
+  const update = (index: number, result: SingleResult) => {
+    if (generation !== state.lifecycleGeneration) return;
+    live[index] = result;
+    options.onUpdate?.({ content: [], details: details.live([...live]) });
+  };
   const tickets = options.tasks.map((task, index) => {
     const previous = options.resumeResults?.[index];
     if (previous && isFinishedResult(previous))
@@ -132,17 +151,21 @@ export async function executeBrokerParallel(state: ExtensionState, options: Brok
         const handle = brokerProxyHandle(endpoint, spec);
         state.activeSubagents.set(id, { name, agent: task.agent, task: task.task, handle, startedAt: Date.now() });
         scheduler.setSteer(name, (message) => handle.steer(message));
-        return watchOwnedBrokerJob(state, endpoint, spec, signal)
+        state.onActivityChanged?.();
+        return watchOwnedBrokerJob(state, endpoint, spec, signal, (result) => update(index, result))
           .then((result) => {
             if (generation === state.lifecycleGeneration) {
               const job = options.extras?.jobId ? state.backgroundJobs.get(options.extras.jobId) : undefined;
               if (job) job.names = job.names.filter((item) => item !== name);
+              update(index, result);
               publishCompletion(state, result, generation, { jobId: spec.toolCallId, taskIndex: index }, spec.id);
             }
             return result;
           })
           .finally(() => {
-            if (generation === state.lifecycleGeneration) state.activeSubagents.delete(id);
+            if (generation !== state.lifecycleGeneration) return;
+            state.activeSubagents.delete(id);
+            state.onActivityChanged?.();
           });
       },
       { signal: options.signal },
