@@ -991,8 +991,6 @@ async function forwardNestedBroadcast(state, text, ctx) {
 }
 
 // extension/agent-messages.ts
-import { stripVTControlCharacters } from "node:util";
-import { Text } from "@earendil-works/pi-tui";
 function sendLeadMessage(pi, content, requestId, task = false) {
   const childReport = /^Message from subagent [^\n]+:\n/.test(content);
   pi.sendMessage(
@@ -1005,22 +1003,6 @@ ${content}`,
     },
     { deliverAs: "steer", triggerTurn: true }
   );
-}
-function registerAgentMessageRenderers(pi) {
-  for (const [type, label] of Object.entries({
-    [SUBAGENT_MESSAGE_TYPE]: "Subagent",
-    [EXTERNAL_AGENT_MESSAGE_TYPE]: "External agent",
-    [LEAD_MESSAGE_TYPE]: "Lead agent",
-    [SUBAGENT_COMPLETION_TYPE]: "Subagent completion"
-  })) {
-    pi.registerMessageRenderer(type, (message, { outputPad }, theme) => {
-      if (typeof message.content !== "string") return;
-      const heading = theme.fg("customMessageLabel", `[System \xB7 ${label}]`);
-      const body = theme.fg("customMessageText", stripVTControlCharacters(message.content));
-      return new Text(`${heading}
-${body}`, outputPad, 0);
-    });
-  }
 }
 
 // storage/config-files.ts
@@ -5806,7 +5788,7 @@ async function clearResumeActive(file, name, resumerSessionId) {
 import {
   Container,
   Spacer,
-  Text as Text2,
+  Text,
   sliceByColumn,
   truncateToWidth,
   visibleWidth
@@ -6357,7 +6339,7 @@ function renderCall(args, theme, context) {
   const count = tasks.length;
   const stamp = getCallStartStamp(context, theme);
   const text = `${stamp}${theme.fg("toolTitle", theme.bold("subagents "))}${theme.fg("accent", `${count} task${count === 1 ? "" : "s"}`)}`;
-  return new Text2(text, 0, 0);
+  return new Text(text, 0, 0);
 }
 function getResultText(result) {
   const first = Array.isArray(result.content) ? result.content[0] : void 0;
@@ -6401,7 +6383,7 @@ function renderMessageResult(result, expanded, theme, context) {
   });
   const prefix = `  ${statusEmoji("success", theme)} ${theme.fg("accent", label)} `;
   return {
-    render: (width) => expanded ? new Text2(`${prefix}${theme.fg("dim", message)}`, 0, 0).render(width).map((line) => fitLine(line, width)) : promptPreviewLines(prefix, message, width, theme),
+    render: (width) => expanded ? new Text(`${prefix}${theme.fg("dim", message)}`, 0, 0).render(width).map((line) => fitLine(line, width)) : promptPreviewLines(prefix, message, width, theme),
     invalidate() {
     }
   };
@@ -6440,10 +6422,10 @@ function renderResult(result, expanded, theme, context) {
   registerCall(context?.toolCallId);
   const fallbackText = getResultText(result);
   if (!expanded) {
-    return isSubagentDetails(result.details) && result.details.results.length > 0 ? new CollapsedSubagentComponent(result.details, theme) : new Text2(compactText(fallbackText), 0, 0);
+    return isSubagentDetails(result.details) && result.details.results.length > 0 ? new CollapsedSubagentComponent(result.details, theme) : new Text(compactText(fallbackText), 0, 0);
   }
   if (!isSubagentDetails(result.details) || result.details.results.length === 0) {
-    return new Text2(fallbackText, 0, 0);
+    return new Text(fallbackText, 0, 0);
   }
   const details = result.details;
   const verbose = !context?.toolCallId || isNewestCall(context.toolCallId);
@@ -6454,17 +6436,17 @@ function renderResult(result, expanded, theme, context) {
     const icon = statusEmoji(counts.running > 0 ? "running" : counts.error > 0 ? "error" : "success", theme);
     const container = new Container();
     container.addChild(
-      new Text2(
+      new Text(
         `${icon} ${theme.fg("toolTitle", theme.bold("subagent tree "))}${theme.fg("dim", topLevelSummary(details, counts))}`,
         0,
         0
       )
     );
     container.addChild(new Spacer(1));
-    container.addChild(new Text2(renderTreeLines(nodes, theme, showOutputPreview, 0, "", verbose).join("\n"), 0, 0));
+    container.addChild(new Text(renderTreeLines(nodes, theme, showOutputPreview, 0, "", verbose).join("\n"), 0, 0));
     if (!verbose) {
       container.addChild(
-        new Text2(theme.fg("muted", "  /subagent:expand <name> for the full work of one subagent"), 0, 0)
+        new Text(theme.fg("muted", "  /subagent:expand <name> for the full work of one subagent"), 0, 0)
       );
     }
     return container;
@@ -6483,7 +6465,7 @@ function renderResult(result, expanded, theme, context) {
         lines.push(`  ${formatLiveLogEntry(entry, theme)}`);
       }
     }
-    return new Text2(`${theme.fg("toolTitle", theme.bold("subagent tree"))}
+    return new Text(`${theme.fg("toolTitle", theme.bold("subagent tree"))}
 ${lines.join("\n") || fallbackText}`, 0, 0);
   }
 }
@@ -11266,7 +11248,7 @@ ${err.stack}` : "";
 // extension/message-tool.ts
 import * as fs29 from "node:fs";
 import * as path31 from "node:path";
-import { Text as Text3 } from "@earendil-works/pi-tui";
+import { Text as Text2 } from "@earendil-works/pi-tui";
 
 // ui/detail-budget.ts
 function readDetailBudget(budget) {
@@ -13187,7 +13169,7 @@ function registerMessageAgentTool(state) {
       const name = typeof args.name === "string" ? args.name : "";
       const cache = context?.state ?? {};
       if (!cache.recipient || cache.recipient.name !== name) cache.recipient = resolveMessageRecipient(state, name);
-      return new Text3(
+      return new Text2(
         `${theme.fg("toolTitle", theme.bold("message agent "))}${theme.fg("accent", formatSubagentLabel(cache.recipient))}`,
         0,
         0
@@ -13257,7 +13239,7 @@ function registerLeadMessageTool(pi, owner) {
 }
 
 // extension/stop-tool.ts
-import { Text as Text4 } from "@earendil-works/pi-tui";
+import { Text as Text3 } from "@earendil-works/pi-tui";
 import { Type as Type3 } from "@sinclair/typebox";
 var Name = Type3.String({ minLength: 1, pattern: "\\S" });
 var StopSubagentParams = Type3.Object(
@@ -13382,7 +13364,7 @@ function registerStopSubagentTool(state) {
     },
     renderCall(args, theme) {
       const names = typeof args.name === "string" ? [args.name] : Array.isArray(args.name) ? args.name : [];
-      return new Text4(
+      return new Text3(
         `${theme.fg("toolTitle", theme.bold("stop subagent "))}${theme.fg("accent", [...new Set(names)].join(", "))}`,
         0,
         0
@@ -15125,7 +15107,6 @@ function index_default(pi) {
   registerMessageSubagentCommand(state);
   registerActivityWidget(state);
   registerSettingsCommands(state);
-  registerAgentMessageRenderers(pi);
   registerWorker(state);
 }
 export {

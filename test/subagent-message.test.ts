@@ -1,12 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  SessionManager,
-  type ExtensionAPI,
-  type MessageRenderOptions,
-  type Theme,
-} from "@earendil-works/pi-coding-agent";
-import { registerAgentMessageRenderers, sendLeadMessage } from "../extension/agent-messages.js";
+import { SessionManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { sendLeadMessage } from "../extension/agent-messages.js";
 import { notifyLead } from "../extension/async-jobs.js";
 import { createExtensionState } from "../extension/state.js";
 import { parseTranscriptMessages } from "../detail.js";
@@ -70,37 +65,6 @@ test("lead steering correlates requests and keeps forwarded child reports distin
     ],
   );
   for (const { options } of sent) assert.deepEqual(options, { deliverAs: "steer", triggerTurn: true });
-});
-
-test("system labels distinguish all agent sources without user styling", () => {
-  const labels = new Map<string, string>();
-  registerAgentMessageRenderers(
-    hostDouble<ExtensionAPI>({
-      registerMessageRenderer(customType, render) {
-        const component = render(
-          { role: "custom", customType, content: "hello", display: true, timestamp: 1 },
-          hostDouble<MessageRenderOptions>({ expanded: false, outputPad: 0 }),
-          hostDouble<Theme>({
-            fg(color, text) {
-              assert.ok(color.startsWith("customMessage"));
-              return text;
-            },
-          }),
-        );
-        assert.ok(component);
-        labels.set(customType, component.render(80).join("\n").replace(/ +$/gm, ""));
-      },
-    }),
-  );
-  assert.deepEqual(
-    labels,
-    new Map([
-      [LEAD_MESSAGE_TYPE, "[System · Lead agent]\nhello"],
-      [SUBAGENT_MESSAGE_TYPE, "[System · Subagent]\nhello"],
-      [EXTERNAL_AGENT_MESSAGE_TYPE, "[System · External agent]\nhello"],
-      [SUBAGENT_COMPLETION_TYPE, "[System · Subagent completion]\nhello"],
-    ]),
-  );
 });
 
 test("saved custom_message records stay in the task and do not add usage or expose hidden stops", () => {

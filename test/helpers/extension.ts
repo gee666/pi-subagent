@@ -122,7 +122,6 @@ export function createExtensionHarness(options: { confirmAnswer?: boolean; event
   const pi = hostDouble<ExtensionAPI>({
     events: options.events ?? createEventBus(),
     registerFlag() {},
-    registerMessageRenderer() {},
     registerShortcut() {},
     registerCommand(name, command) {
       commands.set(name, command);
