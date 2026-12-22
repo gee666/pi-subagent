@@ -1,7 +1,7 @@
 ## Summary
 - Delegate asynchronously to separate Pi processes, with private context and durable named sessions.
 - Completion and messages steer/wake the lead; resuming a worker spends no new launch slot.
-- Pi touchpoints: extension tools/events, session persistence, CLI/RPC, providers, and terminal UI.
+- Pi touchpoints: extension tools/events, session persistence, CLI, providers, and terminal UI.
 - Runtime uses no private Pi imports; SDK-loader tests use an internal loader path.
 - Main risks: settlement ordering, cross-process admission/parking, ownership, and session reconstruction.
 
@@ -16,7 +16,8 @@ Workers retain their original effective model, thinking level, settings, and sav
 `index.ts` registers tools, commands, flags, lifecycle hooks, custom messages/renderers, and a recovery provider.
 `sendMessage` steering and `agent_before_settle` keep completion delivery alive in print/JSON modes.
 Session-manager entries/branches persist identities and budgets; `SessionManager` selects saved sessions.
-Children use Pi CLI options and JSONL RPC prompt/steer, settlement, message, tool, and UI-status events.
+Children use Pi CLI options and an extension-owned local connection for prompts, steering, and events.
+Interactive workers run in Shellfox subtabs; background workers run in print mode with stdin ignored.
 Exported package/settings discovery APIs enforce child extension exclusions and project trust.
 `pi-ai` provider helpers support recovery; `pi-tui` supplies widgets, key handling, and transcript overlays.
 Idle Escape stops subagent work through a wrapper around the main editor's `onEscape`, installed with
@@ -29,15 +30,15 @@ No private Pi imports, private object-field access, or monkey patches in runtime
 Loader integration tests (including `evergreen-integration.test.ts`) resolve `core/extensions/loader.js`
 relative to the SDK entry point; strict-schema tests also import `pi-ai/api/constrained-sampling.js`.
 These internal test-only dependencies are sensitive to SDK layout changes.
-The `subagent_background` JSON record/status-key convention is this extension's own worker protocol,
-not a Pi RPC guarantee. Runtime also parses documented session JSONL and inherits CLI argument spelling.
+The local worker protocol (including `subagent_background` and settlement confirmation) is owned by
+this extension, not Pi RPC. Runtime also parses documented session JSONL and inherits CLI argument spelling.
 
 Main agents register in a machine-wide file directory (`storage/agent-directory.ts`) and use
 `agent_start`/`agent_end` for running/idle status; external messages are delivered with `sendMessage` steering.
 
 ## Weak points
 External-agent liveness relies on local PIDs (plus Linux start times) within one OS environment and on heartbeats between WSL and Windows, which meet in the Windows temp dir via `cmd.exe`/`wslpath` interop.
-Launch validation uses `modelRegistry.find`/`getAll`, and preset changes reach live workers through RPC `set_model`/`set_thinking_level`; Pi starts a known provider with an unknown model id, so this check is what stops such workers.
+Launch validation uses `modelRegistry.find`/`getAll`, and preset changes reach live workers through local `set_model`/`set_thinking_level` messages; Pi starts a known provider with an unknown model id, so this check is what stops such workers.
 Idle Escape depends on CustomEditor `onEscape` wiring; an extension that later sets an editor without composing drops it.
 Settlement versus queued steering can cause premature exit, lost completions, or duplicate continuation.
 Broker persistence, process identity, FIFO admission, parking, cancellation, and PID cleanup must agree.
@@ -51,7 +52,7 @@ Real model tests require credentials, available provider quota, network access, 
 then runs `test/e2e/evergreen.test.ts`. The runner uses a temporary checkout copy to prevent ancestor
 `.pi` configuration contaminating fixtures, clears inherited delegation state, and bounds file concurrency.
 `evergreen-integration.test.ts` loads the actual extension through Pi's loader, validates tool arguments,
-and exercises launch → completion → reload → owned resume with an RPC peer (no model calls).
+and exercises launch → completion → reload → owned resume with a scripted local worker (no model calls).
 It protects durable ownership, foreign-owner denial, spent-budget preservation, and resume without new slots.
 The e2e uses `$EVERGREEN_PI_BIN` (otherwise `pi` on PATH) and requires `$EVERGREEN_E2E_MODEL`.
 It launches real lead/worker model calls, verifies asynchronous completion reaches the lead before exit,
@@ -64,8 +65,6 @@ by bash mode, running commands, and busy sessions. `interrupt-sdk.test.ts` drive
 that queued completions survive them once. Focus routing to overlays remains Pi-owned; the editor wiring
 (`onEscape` assigned after the factory, only when unset) is an observed Pi behavior, not a documented API.
 Tested with global Pi 1.6.1 and latest 1.6.1 SDK packages; live interactive terminal behavior is not e2e-covered.
-The real-RPC fixture supplies `session.isIdle`, required by Pi 1.5.1's orderly extension shutdown check.
-Its private `modes/rpc/rpc-mode.js` import is another test-only SDK layout/lifecycle dependency.
 Pi 1.5 validates our JSON Schema-compatible TypeBox tools through pi-schema; no TypeBox-only refinements
 or custom formats are used. Named-resume tests cover slash-containing providers in stored model changes
 and assistant messages. Session-write rollback and compaction OAuth fixes are owned by Pi.
@@ -130,3 +129,9 @@ refreshed model section after a switch. Pi clamps thinking to the model's availa
 has no `off`; llama.cpp can report levels from its chat template), and the extension reads the
 effective level from session records. The live delegation test reports provider errors before
 checking tool calls; after Codex Luna hit quota, the test passed using Codex GPT-6.2 Sol.
+
+Pi 1.11.0: Pi owns model-runtime disposal on session replacement and waits for outstanding OAuth
+writes on shutdown. Workers open their saved sessions via CLI flags; they do not issue RPC `new_session`.
+Inherited resource paths and real nested worker extension loading are tested with U+3000 spaces.
+Scripted workers connect when they first use their fixture streams, after loader startup, so startup
+latency does not consume the IPC hello timeout.

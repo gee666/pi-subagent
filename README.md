@@ -4,9 +4,9 @@ Delegate tasks to agents running in separate Pi processes. Each worker has its o
 
 Launches return immediately. Completion and worker messages arrive as steering that wakes an idle lead.
 
-Requires Pi 1.10.0 or newer, using the `@earendil-works` SDK packages. Only the latest npm Pi release is tested.
+Requires Pi 1.11.0 or newer, using the `@earendil-works` SDK packages. Only the latest npm Pi release is tested.
 
-Tested against Pi 1.10.0 on Linux (WSL) and Windows.
+Tested against Pi 1.11.0 on Linux.
 
 ## Install
 

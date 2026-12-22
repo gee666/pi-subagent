@@ -23,7 +23,7 @@ test("inherited resource paths are pinned even when missing; names and remote re
         resolveInheritedResource(flag, "../shared/resource.md", startup),
         path.resolve(startup, "../shared/resource.md"),
       );
-      const absolute = path.join(startup, "absolute.json");
+      const absolute = path.join(startup, "absolute　resource.json");
       assert.equal(resolveInheritedResource(flag, absolute, startup), absolute);
       assert.equal(resolveInheritedResource(flag, pathToFileURL(absolute).href, startup), absolute);
       assert.equal(
@@ -41,7 +41,10 @@ test("inherited resource paths are pinned even when missing; names and remote re
         assert.equal(resolveInheritedResource(flag, ref, startup), ref);
       }
     }
-    assert.equal(resolveInheritedResource("--skill", "custom.md", startup), path.join(startup, "custom.md"));
+    assert.equal(
+      resolveInheritedResource("--skill", "custom　resource.md", startup),
+      path.join(startup, "custom　resource.md"),
+    );
     assert.equal(resolveInheritedResource("--prompt-template", "custom.md", startup), path.join(startup, "custom.md"));
     assert.equal(resolveInheritedResource("--theme", "custom.json", startup), path.join(startup, "custom.json"));
     assert.equal(
@@ -65,7 +68,7 @@ test("fake named resume keeps the startup profile and explicit resources across 
     const agentDir = path.join(startup, "agent");
     for (const dir of [startup, caller, saved, sessionDir, agentDir]) fs.mkdirSync(dir);
     for (const dir of [startup, caller, saved]) {
-      for (const resource of ["custom.md", "custom.json"]) fs.writeFileSync(path.join(dir, resource), dir);
+      for (const resource of ["custom　resource.md", "custom.json"]) fs.writeFileSync(path.join(dir, resource), dir);
     }
     // Missing startup resources must stay missing, not become explicit untrusted saved resources.
     fs.writeFileSync(path.join(saved, "missing.md"), "untrusted shadow");
@@ -95,11 +98,11 @@ test("fake named resume keeps the startup profile and explicit resources across 
       "--agent-dir",
       "./agent",
       "--skill",
-      "./custom.md",
+      "./custom　resource.md",
       "--skill=./missing.md",
       "--skill",
       "npm:@scope/skills",
-      "--prompt-template=./custom.md",
+      "--prompt-template=./custom　resource.md",
       "--prompt-template",
       "./missing.md",
       "--prompt-template",
@@ -149,12 +152,12 @@ test("fake named resume keeps the startup profile and explicit resources across 
     assert.equal(captured.agentDir, agentDir);
     assert.deepEqual(values(captured.args, "--agent-dir"), []);
     assert.deepEqual(values(captured.args, "--skill"), [
-      path.join(startup, "custom.md"),
+      path.join(startup, "custom　resource.md"),
       path.join(startup, "missing.md"),
       "npm:@scope/skills",
     ]);
     assert.deepEqual(values(captured.args, "--prompt-template"), [
-      path.join(startup, "custom.md"),
+      path.join(startup, "custom　resource.md"),
       path.join(startup, "missing.md"),
       "git:github.com/example/prompts",
     ]);
