@@ -109,7 +109,7 @@ In the main session, use `/subagent:shellfox auto`, `off`, or `required` to choo
 
 A nested worker opens only under its parent's tab, never under the main agent's. If the parent has no tab, `auto` runs the worker in the background and `required` fails the launch.
 
-A paused parent keeps its tab but holds no concurrency slot. From Shellfox 0.11.5, a finished worker's tab disappears with its screen, and any tab that ends closes its subtabs. The saved conversation remains available through `/subagent:expand`.
+A paused parent keeps its tab but holds no concurrency slot. From Shellfox 0.11.6, a finished worker's tab disappears with its screen, and any tab that ends closes its subtabs. The saved conversation remains available through `/subagent:expand`.
 
 The tab shows running descendants and their elapsed time. The `WITH SUBS` line combines the worker's own cost and tokens with its descendants' usage, excluding unrelated branches. Use `/subagent:expand` to inspect a named worker or `/message_subagent` to steer running workers.
 

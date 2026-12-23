@@ -8923,7 +8923,7 @@ var ShellfoxTab = class {
     this.channel.send({ type: "pause", screen: `${resetTerminal}${notice}\r
 ` });
   }
-  /** Let the tab end by itself. Shellfox 0.11.5 also closes its subtabs, so no child may still be running. */
+  /** Let the tab end by itself. Shellfox 0.11.6 also closes its subtabs, so no child may still be running. */
   release() {
     this.channel.close();
   }
