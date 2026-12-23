@@ -76,7 +76,11 @@ export class AttemptParking {
   }
   confirmExit(): boolean {
     this.exited = true;
-    if (this.proc.pid) this.opts.treeAdmission?.exited(this.proc.pid);
+    if (this.proc.pid) {
+      this.opts.treeAdmission?.exited(this.proc.pid);
+      // Only a parked parent comes back. After a crash, nobody would receive its children's results.
+      if (!this.requested) this.opts.treeAdmission?.stop();
+    }
     if (this.requested) {
       this.result.parked = true;
       this.result.idle = true;

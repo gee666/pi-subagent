@@ -67,6 +67,8 @@ Relative `--skill`, `--prompt-template`, and theme file/directory arguments keep
 
 ## Crash recovery
 
+When a worker's process crashes or exits before finishing, its running descendants stop and queued ones are canceled. The worker's own saved session remains available through `message_agent`. Parking is not a crash, so a parked parent's children keep running.
+
 Worker sessions live in `sessions-subagents`, beside Pi's normal `sessions` directory. Async recovery tracks outstanding workers durably on the active branch, even though their launch calls already returned `started`. Opening a saved parent session checks that work rather than waiting for an unfinished blocking tool call. Navigating the session tree never offers or starts recovery and cancels any pending startup recovery.
 
 - Recovery always asks yes or no, including through RPC clients. Only an explicit yes resumes work. Print/JSON modes cannot ask and leave saved workers untouched.

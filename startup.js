@@ -9252,8 +9252,15 @@ function poll(root) {
   if (root.closed) return;
   try {
     processBrokerCommands(root.endpoint, root.store, root.handles);
+    const stopping = new Set(
+      root.active.size ? root.store.snapshot().flatMap((e) => e.status === "stopping" ? [e.token] : []) : []
+    );
     for (const spec of listBrokerJobs(root.endpoint, true)) {
-      if (root.active.has(spec.id)) continue;
+      const running = root.active.get(spec.id);
+      if (running) {
+        if (stopping.has(spec.token)) running.abort();
+        continue;
+      }
       const entry = root.store.get(spec.token);
       if (!entry || entry.name !== spec.name || entry.parentToken !== spec.ownerToken)
         throw new Error("Broker job does not match its global reservation.");
@@ -9378,7 +9385,10 @@ var AttemptParking = class {
   }
   confirmExit() {
     this.exited = true;
-    if (this.proc.pid) this.opts.treeAdmission?.exited(this.proc.pid);
+    if (this.proc.pid) {
+      this.opts.treeAdmission?.exited(this.proc.pid);
+      if (!this.requested) this.opts.treeAdmission?.stop();
+    }
     if (this.requested) {
       this.result.parked = true;
       this.result.idle = true;
