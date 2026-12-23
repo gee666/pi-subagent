@@ -7962,6 +7962,12 @@ var TreeWorkerAdmission = class _TreeWorkerAdmission {
   get reason() {
     return this.store.get(this.currentToken)?.reason;
   }
+  /** Children that have not finished yet. */
+  childNames() {
+    return this.store.snapshot().filter(
+      ({ parentToken, status }) => parentToken === this.currentToken && !["released", "canceled", "rejected"].includes(status)
+    ).map(({ name }) => name);
+  }
   get canceled() {
     const status = this.store.get(this.currentToken)?.status;
     return status === "canceled" || status === "stopping";
@@ -8738,9 +8744,12 @@ import { spawn as spawn2 } from "node:child_process";
 // runner/shellfox.ts
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir as tmpdir4 } from "node:os";
+import { constants, tmpdir as tmpdir4 } from "node:os";
 import { join as join23 } from "node:path";
 var uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+function isSignal(value) {
+  return typeof value === "string" && value in constants.signals;
+}
 function record3(value) {
   return typeof value === "object" && value !== null;
 }
@@ -8790,15 +8799,55 @@ async function terminals(cli, action, args, signal) {
 }
 var bootstrap = `
 const fs = require('node:fs');
+const { spawn } = require('node:child_process');
+const { stdin, stdout } = process;
 const file = process.argv[1];
-const { command, args, env } = JSON.parse(fs.readFileSync(file, 'utf8'));
-fs.unlinkSync(file);
-if (!process.env.SHELLFOX_TERMINAL_MARKER) throw Error('Missing Shellfox tab marker');
-env.SHELLFOX_TERMINAL_MARKER = process.env.SHELLFOX_TERMINAL_MARKER;
-const child = require('node:child_process').spawnSync(command, args, { env, stdio: 'inherit' });
-if (child.error) throw child.error;
-process.exitCode = child.status ?? 1;
+const { path, key } = JSON.parse(fs.readFileSync(file, 'utf8'));
+// The supervisor may be gone before it can clean up.
+fs.rmSync(require('node:path').dirname(file), { recursive: true });
+const marker = process.env.SHELLFOX_TERMINAL_MARKER;
+if (!marker) throw Error('Missing Shellfox tab marker');
+let child, leaving = false, status = 1;
+const send = (message) => socket.write(JSON.stringify(message) + String.fromCharCode(10));
+const leave = () => {
+  if (leaving) return;
+  leaving = true;
+  if (!child) process.exit(status);
+  child.kill();
+  setTimeout(() => { child.kill('SIGKILL'); }, 3000);
+};
+const run = ({ command, args, cwd, env }) => {
+  const program = spawn(command, args, { cwd, env: { ...env, SHELLFOX_TERMINAL_MARKER: marker }, stdio: 'inherit' });
+  child = program;
+  const exited = (code, signal, error) => {
+    child = undefined;
+    status = code ?? 1;
+    if (leaving) process.exit(status);
+    send({ type: 'exit', code, signal, error });
+  };
+  program.on('error', (error) => { if (!program.pid) exited(1, null, error.message); });
+  program.on('exit', (code, signal) => exited(code, signal));
+};
+const socket = require('node:net').connect(path, () => send({ key, pid: process.pid }));
+socket.on('error', (error) => console.error(error.message));
+socket.on('close', leave);
+stdin.on('error', leave);
+process.on('SIGHUP', leave);
+process.on('SIGTERM', leave);
+process.on('SIGINT', () => {});
+const lines = require('node:readline').createInterface({ input: socket });
+lines.on('error', leave);
+lines.on('line', (line) => {
+  const message = JSON.parse(line);
+  const paused = message.type === 'pause';
+  if (stdin.isTTY) stdin.setRawMode(paused);
+  if (paused) stdin.resume();
+  else stdin.pause();
+  stdout.write(message.screen, () => { if (!paused && !leaving) run(message); });
+});
 `;
+var resetTerminal = "\x1B[?2026l\x1B[?1049l\x1B[?1000l\x1B[?1002l\x1B[?1003l\x1B[?1006l\x1B[?1004l\x1B[?2004l\x1B[?2031l\x1B[<u\x1B[>4;0m\x1B]9;4;0\x07\x1B[0m\x1B[?25h\x1B[999;1H\r\n";
+var clearTerminal = "\x1B[2J\x1B[3J\x1B[H";
 async function start(cli, parent, file, opts) {
   const distro = process.platform === "linux" && process.env.WSL_DISTRO_NAME;
   const program = [process.execPath, "-e", bootstrap, file];
@@ -8819,35 +8868,81 @@ async function wait(cli, tabId, signal) {
   }
   return result.exitCode;
 }
-function monitor(cli, tabId, signal, cleanup) {
-  const waiter = new AbortController();
-  let finished = false;
-  let closing;
-  const stop = () => {
-    if (finished || closing) return;
-    closing = terminals(cli, "close", [tabId, "--yes"]);
-    closing.then(
-      () => waiter.abort(),
-      () => waiter.abort()
-    );
-  };
-  signal.addEventListener("abort", stop, { once: true });
-  if (signal.aborted) stop();
-  const exit = wait(cli, tabId, waiter.signal).catch((error) => {
-    if (closing || lostTab(error)) return 130;
-    stop();
-    throw error;
-  }).finally(async () => {
-    finished = true;
-    signal.removeEventListener("abort", stop);
-    await cleanup();
-    await closing?.catch((error) => {
-      if (!lostTab(error)) throw error;
+var ShellfoxTab = class {
+  constructor(cli, tabId, channel, cleanup) {
+    this.cli = cli;
+    this.tabId = tabId;
+    this.channel = channel;
+    this.closed = wait(cli, tabId, this.waiter.signal).catch((error) => {
+      if (this.closing || lostTab(error)) return 130;
+      void this.stop().catch(() => void 0);
+      throw error;
+    }).finally(async () => {
+      this.finished = true;
+      channel.close();
+      await cleanup();
+      await this.closing;
     });
-  });
-  return { tabId, exit, stop };
-}
-async function launchShellfox(opts) {
+    this.closed.catch(() => void 0);
+  }
+  cli;
+  tabId;
+  channel;
+  /** Resolves with the script's exit code once the tab's program is gone, or 130 if the tab was closed. */
+  closed;
+  waiter = new AbortController();
+  closing;
+  finished = false;
+  started = false;
+  settle;
+  fail;
+  /** Start a program in the tab. Closing the tab ends it with code 130. */
+  run(program) {
+    const exit = new Promise((resolve13, reject) => {
+      this.settle = resolve13;
+      this.fail = reject;
+    });
+    const env = { ...program.env, PI_SUBAGENT_INTERACTIVE: "1" };
+    this.channel.send({ ...program, env, type: "run", screen: this.started ? clearTerminal : "" });
+    this.started = true;
+    return Promise.race([exit, this.closed.then((code) => ({ code, signal: null }))]);
+  }
+  /** Handle a message from the script in the tab. */
+  receive(line) {
+    const event = parseWorkerEvent(line);
+    if (event?.type !== "exit" || this.closing) return;
+    if (typeof event.error === "string") this.fail?.(new Error(event.error));
+    else
+      this.settle?.({
+        code: typeof event.code === "number" ? event.code : null,
+        signal: isSignal(event.signal) ? event.signal : null
+      });
+  }
+  /** Keep the tab for the next program, with a notice in place of the exited one. */
+  pause(notice) {
+    this.channel.send({ type: "pause", screen: `${resetTerminal}${notice}\r
+` });
+  }
+  /** Let the tab end by itself. Shellfox keeps its running subtabs. */
+  release() {
+    this.channel.close();
+  }
+  /** Close the tab and its subtabs. */
+  stop() {
+    if (this.finished) return Promise.resolve();
+    this.closing ??= terminals(this.cli, "close", [this.tabId, "--yes"]).then(
+      () => void 0,
+      (error) => {
+        if (!lostTab(error)) throw error;
+      }
+    ).finally(() => {
+      this.release();
+      this.waiter.abort();
+    });
+    return this.closing;
+  }
+};
+async function openShellfoxTab(opts) {
   if (opts.mode === "off") return void 0;
   opts.signal.throwIfAborted();
   const parent = opts.parentId ?? opts.env.SHELLFOX_TERMINAL_MARKER ?? process.env.SHELLFOX_TERMINAL_MARKER;
@@ -8856,7 +8951,7 @@ async function launchShellfox(opts) {
     if (!parent || !uuid.test(parent)) throw new Error("Missing or invalid Shellfox parent tab ID");
     cli = await executable();
     const tabs2 = await terminals(cli, "list", ["--tab", parent], opts.signal);
-    if (!Array.isArray(tabs2) || !tabs2.some((tab) => record3(tab) && tab.id === parent)) {
+    if (!Array.isArray(tabs2) || !tabs2.some((tab2) => record3(tab2) && tab2.id === parent)) {
       throw new Error("Shellfox parent tab not found");
     }
   } catch (error) {
@@ -8866,14 +8961,25 @@ async function launchShellfox(opts) {
   }
   const dir = await mkdtemp(join23(tmpdir4(), "pi-shellfox-"));
   const cleanup = () => rm(dir, { recursive: true, force: true });
+  let tab;
+  const channel = openWorkerChannel(
+    (line) => tab?.receive(line),
+    () => {
+    },
+    // The script exits when its connection fails, which ends `closed`.
+    () => {
+    }
+  );
   try {
     const file = join23(dir, "launch.json");
-    const env = { ...opts.env, PI_SUBAGENT_INTERACTIVE: "1" };
-    await writeFile(file, JSON.stringify({ command: opts.command, args: opts.args, env }), { mode: 384 });
+    const { PI_SUBAGENT_CHANNEL: path34, PI_SUBAGENT_KEY: key } = channel.env;
+    await writeFile(file, JSON.stringify({ path: channelPath(path34), key }), { mode: 384 });
     opts.signal.throwIfAborted();
     const tabId = await start(cli, parent, file, opts);
-    return monitor(cli, tabId, opts.signal, cleanup);
+    tab = new ShellfoxTab(cli, tabId, channel, cleanup);
+    return tab;
   } catch (error) {
+    channel.close();
     await cleanup();
     if (opts.mode === "auto" && error instanceof ShellfoxError && ["VALIDATION", "INVALID_ARGUMENT", "UNKNOWN_OPTION"].includes(error.code) && /^Shellfox: (unknown|unrecognized|unsupported) (option|flag|argument):? ['"]?--parent['"]?\.?$/i.test(
       error.message
@@ -8887,6 +8993,29 @@ async function launchShellfox(opts) {
 
 // runner/worker-process.ts
 var tabs = processRegistry("worker-tabs", () => /* @__PURE__ */ new Map());
+var paused = /* @__PURE__ */ new WeakMap();
+function pauseTab(admission, tab) {
+  paused.set(admission, tab);
+  tab.pause(`Paused, waiting for ${admission.childNames().join(", ") || "subagents"}`);
+  const gone = () => {
+    if (paused.get(admission) !== tab) return;
+    admission.stop();
+    void closePausedTab(admission);
+  };
+  void tab.closed.then(gone, gone);
+}
+async function closePausedTab(admission) {
+  const tab = admission && paused.get(admission);
+  if (!tab) return;
+  paused.delete(admission);
+  tabs.delete(admission.token);
+  await tab.stop().catch((error) => console.error("[pi-subagent] Could not close a paused tab:", error));
+}
+function parentTab(admission) {
+  const parent = admission?.store.get(admission.token)?.parentToken;
+  if (!parent || parent === process.env[WORKER_TOKEN_ENV]) return void 0;
+  return tabs.get(parent) ?? "";
+}
 var WorkerProcess = class {
   constructor(opts) {
     this.opts = opts;
@@ -8900,33 +9029,28 @@ var WorkerProcess = class {
     const { opts } = this;
     const { command, argsPrefix } = getPiSpawnCommand(opts.piCommandOverride, opts.settings);
     const admission = opts.treeAdmission;
-    const parent = admission?.store.get(admission.token)?.parentToken;
-    const mode = shellfoxMode(opts.settings);
-    if (mode !== "off" && (mode === "required" || env.SHELLFOX_TERMINAL_MARKER)) {
-      const terminal = await launchShellfox({
-        mode,
-        command,
-        args: [...argsPrefix, ...args],
-        cwd: opts.cwd,
-        env,
-        name: opts.subagentName ?? opts.agentName,
-        parentId: parent ? tabs.get(parent) : void 0,
-        signal: this.controller.signal
-      });
-      if (terminal) {
-        this.terminal = terminal;
-        if (admission) tabs.set(admission.token, terminal.tabId);
-        try {
-          const code = await terminal.exit;
-          if (code === 130) admission?.stop();
-          callbacks.exit(code, null);
-          callbacks.close(code, null);
-        } finally {
-          if (admission && admission.status !== "suspended" && admission.status !== "waking")
-            tabs.delete(admission.token);
+    const opening = (admission && paused.get(admission)) ?? this.openTab(env);
+    const tab = opening && await opening;
+    if (tab) {
+      if (admission) paused.delete(admission);
+      this.terminal = tab;
+      if (this.controller.signal.aborted) this.stop(false);
+      if (admission) tabs.set(admission.token, tab.tabId);
+      let keep = false;
+      try {
+        const { code, signal } = await tab.run({ command, args: [...argsPrefix, ...args], cwd: opts.cwd, env });
+        if (code === 130) admission?.stop();
+        callbacks.exit(code, signal);
+        keep = admission?.status === "suspended" || admission?.status === "waking";
+        if (admission && keep) pauseTab(admission, tab);
+        callbacks.close(code, signal);
+      } finally {
+        if (!keep) {
+          if (admission) tabs.delete(admission.token);
+          tab.release();
         }
-        return;
       }
+      return;
     }
     this.controller.signal.throwIfAborted();
     const child = spawn2(command, [...argsPrefix, "--print", ...args, "/pi-subagent-worker"], {
@@ -8944,6 +9068,19 @@ var WorkerProcess = class {
     child.on("close", callbacks.close);
     if (child.pid) callbacks.bind(child.pid);
   }
+  openTab(env) {
+    const { opts } = this;
+    const mode = shellfoxMode(opts.settings);
+    if (mode === "off" || mode === "auto" && !env.SHELLFOX_TERMINAL_MARKER) return void 0;
+    return openShellfoxTab({
+      mode,
+      cwd: opts.cwd,
+      env,
+      name: opts.subagentName ?? opts.agentName,
+      parentId: parentTab(opts.treeAdmission),
+      signal: this.controller.signal
+    });
+  }
   park() {
     if (this.child && process.platform !== "win32" && this.pid) process.kill(-this.pid, "SIGKILL");
     else if (this.pid) process.kill(this.pid, "SIGKILL");
@@ -8952,7 +9089,8 @@ var WorkerProcess = class {
     if (this.child) {
       if (immediate) killProcessTreeImmediately(this.child);
       else stopProcessTree(this.child, force);
-    } else if (this.terminal) this.terminal.stop();
+    } else if (this.terminal)
+      void this.terminal.stop().catch(() => void 0);
     else this.controller.abort();
   }
   dispose() {
@@ -9477,7 +9615,8 @@ async function runAttempt(opts, result, piArgs, prompt, attempt, emitUpdate) {
     if (opts.treeAdmission) await opts.treeAdmission.ensure(signal);
     signal?.throwIfAborted();
   } catch (error) {
-    if (signal?.aborted) return { exitCode: 130, startupTimedOut: false, wasAborted: true };
+    if (signal?.aborted || result.parked && opts.treeAdmission?.canceled)
+      return { exitCode: 130, startupTimedOut: false, wasAborted: true };
     throw error;
   }
   if (result.parked) {
@@ -9937,6 +10076,7 @@ ${budgetPrompt(result.budget)}` : taskPrompt;
     emitUpdate();
     return result;
   } finally {
+    await closePausedTab(opts.treeAdmission);
     cleanupTempDir(promptTmpDir);
     if (!resumeSession && opts.namesFile && opts.subagentName && sessionDir) {
       const original = readOriginalSessionSettings(sessionDir);

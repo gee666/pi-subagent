@@ -38,7 +38,9 @@ export async function runAttempt(
     if (opts.treeAdmission) await opts.treeAdmission.ensure(signal);
     signal?.throwIfAborted();
   } catch (error) {
-    if (signal?.aborted) return { exitCode: 130, startupTimedOut: false, wasAborted: true };
+    // Closing a paused worker's tab cancels its admission directly.
+    if (signal?.aborted || (result.parked && opts.treeAdmission?.canceled))
+      return { exitCode: 130, startupTimedOut: false, wasAborted: true };
     throw error;
   }
   if (result.parked) {

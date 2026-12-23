@@ -15,6 +15,7 @@ import { updateNameRecord } from "../names.js";
 import { writePromptToTempFile, cleanupTempDir, sessionDirExists } from "./files.js";
 import { appendBoundedStderr, priorDescendantUsage, endedWithSyntheticResumeFailure } from "./result.js";
 import { runAttempt } from "./attempt.js";
+import { closePausedTab } from "./worker-process.js";
 import { selectIntelligence } from "../intelligence.js";
 import * as path from "node:path";
 import { resolveSessionTarget } from "./session-target.js";
@@ -293,6 +294,7 @@ export async function runAgentSubprocess(opts: RunAgentOptions): Promise<SingleR
     emitUpdate();
     return result;
   } finally {
+    await closePausedTab(opts.treeAdmission);
     cleanupTempDir(promptTmpDir);
     if (!resumeSession && opts.namesFile && opts.subagentName && sessionDir) {
       const original = readOriginalSessionSettings(sessionDir);

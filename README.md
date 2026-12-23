@@ -28,7 +28,9 @@ In a Shellfox terminal with subtab support, each worker opens as an interactive 
 
 Typing in a worker tab doesn't notify its parent or forward your messages. The worker's next report to its parent, or its completion if it finishes first, includes one short note: "(The user communicated directly with this subagent.)" Lead instructions, subagent reports, completions and external agent messages have distinct labels. They don't appear as messages from you.
 
-A completed worker exits and frees its slot. Shellfox retains the screen for reading. Use `message_agent` to resume the saved conversation in a new tab. Closing a running tab stops its subtree. A waiting parent can still park without closing its children's tabs.
+When a worker finishes, Pi exits and frees its slot. Shellfox 0.11.4 and later then remove the tab, while older versions keep it as closed. Use `message_agent` to resume the saved conversation in a new tab, or `/subagent:expand` to read it.
+
+To free a slot, a parent waiting for its children can pause. Pi exits, but the tab stays open with a short notice and ignores typing. Children open under it, and the parent later resumes in the same tab. Closing a running or paused tab stops its subtree. If the main agent exits or crashes, its workers and their tabs close too.
 
 The default `/subagent:shellfox auto` uses background Pi workers outside Shellfox or when subtabs aren't supported. Choose `off` to always use background workers or `required` to refuse a launch without subtabs. Both modes use the extension's local worker connection, not Pi RPC or simulated keystrokes. Keep pi-subagent enabled in child processes.
 

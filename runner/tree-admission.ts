@@ -59,6 +59,16 @@ export class TreeWorkerAdmission {
   get reason(): string | undefined {
     return this.store.get(this.currentToken)?.reason;
   }
+  /** Children that have not finished yet. */
+  childNames(): string[] {
+    return this.store
+      .snapshot()
+      .filter(
+        ({ parentToken, status }) =>
+          parentToken === this.currentToken && !["released", "canceled", "rejected"].includes(status),
+      )
+      .map(({ name }) => name);
+  }
   get canceled(): boolean {
     const status = this.store.get(this.currentToken)?.status;
     return status === "canceled" || status === "stopping";

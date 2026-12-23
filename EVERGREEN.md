@@ -18,6 +18,7 @@ Workers retain their original effective model, thinking level, settings, and sav
 Session-manager entries/branches persist identities and budgets; `SessionManager` selects saved sessions.
 Children use Pi CLI options and an extension-owned local connection for prompts, steering, and events.
 Interactive workers run in Shellfox subtabs; background workers run in print mode with stdin ignored.
+A small script owns each subtab and starts Pi on the root's command, so parking kills Pi but keeps the tab.
 Exported package/settings discovery APIs enforce child extension exclusions and project trust.
 `pi-ai` provider helpers support recovery; `pi-tui` supplies widgets, key handling, and transcript overlays.
 Idle Escape stops subagent work through a wrapper around the main editor's `onEscape`, installed with
