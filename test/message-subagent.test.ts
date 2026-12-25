@@ -119,27 +119,6 @@ test("messages queue promptly during worker startup and stop discards undelivere
   }
 });
 
-test("a settling handle reports a prompt retry error without waiting for its job", async () => {
-  const f = await fixture();
-  const gate = deferred();
-  try {
-    const job = { names: [f.name], controller: new AbortController(), promise: gate.promise };
-    f.state.backgroundJobs.set("settling", job);
-    f.running(
-      async () => false,
-      () => true,
-    );
-    const response = await f.execute({ name: f.name, message: "follow-up" });
-    assert.equal(Reflect.get(response, "isError"), true);
-    assert.match(text(response), /Retry when it finishes/);
-    assert.equal(f.state.backgroundJobs.get("settling"), job);
-    assert.equal(job.controller.signal.aborted, false);
-  } finally {
-    gate.resolve();
-    await f.close();
-  }
-});
-
 test("an awaited false from a non-settling handle reports failed steering without waiting for its job", async () => {
   const f = await fixture();
   const ack = deferred(),
@@ -164,7 +143,7 @@ test("an awaited false from a non-settling handle reports failed steering withou
     ack.resolve();
     const result = await response;
     assert.equal("isError" in result && result.isError, true);
-    assert.match(text(result), /could not accept steering/);
+    assert.match(text(result), /has not confirmed the message/);
     assert.doesNotMatch(text(result), /Message sent/);
     assert.equal(f.state.backgroundJobs.get("busy"), job, "delivery failure must not stop or replace the current job");
     assert.equal(job.controller.signal.aborted, false);

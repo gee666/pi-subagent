@@ -78,9 +78,9 @@ test("expanded message results show the full sent message", () => {
 });
 
 test("delivery failures and historical results without arguments retain their actual result text", () => {
-  const error = { content: [{ type: "text", text: "Subagent could not accept steering." }] };
+  const error = { content: [{ type: "text", text: "Subagent has not confirmed the message." }] };
   const failed = renderMessageResult(error, false, theme, { ...context("Do more work"), isError: true });
-  assert.match(failed.render(80).join("\n"), /could not accept steering/);
+  assert.match(failed.render(80).join("\n"), /has not confirmed the message/);
   assert.doesNotMatch(failed.render(80).join("\n"), /Do more work/);
   assert.match(renderMessageResult(receipt, false, theme).render(80).join("\n"), /Message sent/);
 });

@@ -28,7 +28,8 @@ import { SingleMessageSubagentParams as MessageSubagentParams, validatePreparedA
 import { registerMessageBatchTool } from "./message-batch.js";
 import type { ExtensionState } from "./state.js";
 import { assertLaunchModels, describeModelProblem, findModelProblem } from "./model-validation.js";
-import { currentPresetSettings, modelSwitch, sameModelSettings } from "./preset-settings.js";
+import { currentPresetSettings } from "./preset-settings.js";
+import { RETRY_AFTER_FIX, steerWorker } from "./steering.js";
 import { assertChildCanReceiveMessage } from "./child-ownership.js";
 import { messageExternalAgent } from "./external-message.js";
 import { configuredMessagePrompt } from "./prompts.js";
@@ -38,8 +39,6 @@ const CHILD_DESCRIPTION =
   "Send the same message to one or more named subagents. Running subagents are steered; idle subagents resume with their saved context. Subagents launched with an intelligence preset follow its current settings; others keep their original model. Returns without waiting for completion. Optional max_subagents_allowed replaces its lifetime descendant cap without resetting spending or refunding reserved slots. Omit to retain its allowance.";
 const EXTERNAL_DESCRIPTION =
   " You can also message other main agents on this machine by the names discover_external_agents lists, for example to coordinate shared resources. Running agents are steered and idle ones wake up; they can reply to you the same way. max_subagents_allowed does not apply to external agents.";
-
-const RETRY = "Message the subagent again after the fix.";
 
 export function registerMessageAgentTool(state: ExtensionState) {
   registerMessageBatchTool(state, {
@@ -104,7 +103,6 @@ export function registerMessageAgentTool(state: ExtensionState) {
         updateLatestBroadcastTargets(state, undefined);
 
         const runningHandle = () => Array.from(state.activeSubagents.values()).find((item) => item.name === name);
-        const pendingJob = () => Array.from(state.backgroundJobs.values()).find((job) => job.names.includes(name));
         const overrideBudget = (budget: Parameters<typeof overrideResumeBudgets>[1][number]["budget"] | undefined) => {
           if (max_subagents_allowed === undefined) return;
           if (!budget)
@@ -119,38 +117,15 @@ export function registerMessageAgentTool(state: ExtensionState) {
         };
 
         // Steering already-running workers never needs another admission slot.
-        const running = runningHandle();
-        if (running) {
-          if (max_subagents_allowed !== undefined) {
-            if (!namesFile) throw new Error("No subagent name registry is available in this session.");
-            overrideBudget(readNamesRegistry(namesFile).agents[name]?.budget);
-          }
-          const saved = namesFile ? readNamesRegistry(namesFile).agents[name] : undefined;
-          const preset = saved && currentPresetSettings(state, saved);
-          if (saved && preset) {
-            assertLaunchModels(
-              ctx.modelRegistry,
-              [{ model: preset, preset: preset.intelligence }],
-              state.intelligencePresetsFile,
-              RETRY,
-            );
-            if (!sameModelSettings(saved, preset)) {
-              if (!(await running.handle.setModel?.(modelSwitch(preset))))
-                throw new Error(`Subagent "${name}" could not switch to ${preset.model}. The message was not sent.`);
-              await updateNameRecord(namesFile, name, preset);
-            }
-          }
-          const accepted = await running.handle.steer(message);
-          if (accepted !== false) {
-            const queued = schedulerFor(state)
-              .treeStore?.snapshot()
-              .some((entry) => entry.name === name && entry.status === "queued");
-            return result(
-              `Message ${queued ? "queued for" : "sent to"} subagent "${name}".`,
-              queued ? "queued" : "sent",
-            );
-          }
-          throw new Error(`Subagent "${name}" could not accept steering. Retry when it finishes.`);
+        if (runningHandle() && max_subagents_allowed !== undefined) {
+          if (!namesFile) throw new Error("No subagent name registry is available in this session.");
+          overrideBudget(readNamesRegistry(namesFile).agents[name]?.budget);
+        }
+        if (await steerWorker(state, ctx, name, message, checkCurrent)) {
+          const queued = schedulerFor(state)
+            .treeStore?.snapshot()
+            .some((entry) => entry.name === name && entry.status === "queued");
+          return result(`Message ${queued ? "queued for" : "sent to"} subagent "${name}".`, queued ? "queued" : "sent");
         }
         const scheduler = schedulerFor(state);
         const scheduled = scheduler.snapshot().find((item) => item.name === name);
@@ -175,14 +150,10 @@ export function registerMessageAgentTool(state: ExtensionState) {
             });
           return result(`Message queued for subagent "${name}".`, "queued");
         }
-        if (pendingJob()) throw new Error(`Subagent "${name}" is settling. Retry when it finishes.`);
-
         if (!namesFile)
           throw new Error(
             "No subagent name registry is available in this session. Subagents cannot be resumed by name here.",
           );
-        if (localGuards.has(name))
-          throw new Error(`Subagent "${name}" is already being resumed. Retry when it starts.`);
         localGuards.add(name);
         guardedName = name;
         // Stop must see the name even while registry/fork preparation is awaiting I/O.
@@ -233,7 +204,7 @@ export function registerMessageAgentTool(state: ExtensionState) {
             ctx.modelRegistry,
             [{ model: preset, preset: preset.intelligence }],
             state.intelligencePresetsFile,
-            RETRY,
+            RETRY_AFTER_FIX,
           );
         const savedModel = preset ? undefined : findModelProblem(ctx.modelRegistry, original);
         if (savedModel)

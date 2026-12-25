@@ -13,6 +13,7 @@ async function commandBrokerJob(
   endpoint: BrokerEndpoint,
   targetToken: string,
   fields: Record<string, unknown>,
+  onRefused?: (settling: boolean) => void,
 ): Promise<boolean> {
   const manifest = readManifest(endpoint);
   const target = openTreeConcurrencyStore(manifest.concurrencyDirectory).get(targetToken);
@@ -25,7 +26,9 @@ async function commandBrokerJob(
   for (;;) {
     if (fs.existsSync(reply)) {
       try {
-        return JSON.parse(fs.readFileSync(reply, "utf8")).accepted === true;
+        const { accepted, settling } = JSON.parse(fs.readFileSync(reply, "utf8"));
+        if (accepted !== true) onRefused?.(settling === true);
+        return accepted === true;
       } catch {
         /* The root may still be completing the write. */
       }
@@ -40,8 +43,9 @@ export function steerBrokerJob(
   ownerToken: string,
   targetToken: string,
   message: string,
+  onRefused?: (settling: boolean) => void,
 ): Promise<boolean> {
-  return commandBrokerJob(endpoint, targetToken, { ownerToken, message });
+  return commandBrokerJob(endpoint, targetToken, { ownerToken, message }, onRefused);
 }
 
 export function setBrokerJobModel(
@@ -49,8 +53,9 @@ export function setBrokerJobModel(
   ownerToken: string,
   targetToken: string,
   settings: ModelSwitch,
+  onRefused?: (settling: boolean) => void,
 ): Promise<boolean> {
-  return commandBrokerJob(endpoint, targetToken, { kind: "model", ownerToken, settings });
+  return commandBrokerJob(endpoint, targetToken, { kind: "model", ownerToken, settings }, onRefused);
 }
 
 function parseModelSwitch(value: unknown): ModelSwitch | undefined {
@@ -165,7 +170,7 @@ export function processBrokerCommands(
         : target.parentToken !== request.ownerToken) ||
       ["stopping", "canceled", "released", "rejected", "parking", "suspended", "waking"].includes(target.status)
     ) {
-      writeExclusive(reply, { accepted: false });
+      writeExclusive(reply, { accepted: false, ...(target?.status === "released" ? { settling: true } : {}) });
       if (target && active.get(target.token) === file) active.delete(target.token);
       continue;
     }
@@ -180,7 +185,8 @@ export function processBrokerCommands(
     active.set(target.token, file);
     const finish = (accepted: boolean): void => {
       // A stop can reject this command while its RPC is still unresolved.
-      if (!fs.existsSync(reply)) writeExclusive(reply, { accepted });
+      if (!fs.existsSync(reply))
+        writeExclusive(reply, { accepted, ...(!accepted && handle.isSettling?.() ? { settling: true } : {}) });
     };
     void Promise.resolve()
       .then(() => {

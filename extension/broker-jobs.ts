@@ -55,9 +55,15 @@ export async function watchOwnedBrokerJob(
   }
 }
 export function brokerProxyHandle(endpoint: BrokerEndpoint, spec: BrokerJobSpec) {
+  let settling = false;
+  const onRefused = (value: boolean) => {
+    settling = value;
+  };
   return {
-    steer: (message: string) => steerBrokerJob(endpoint, spec.ownerToken, spec.token, message),
-    setModel: (settings: ModelSwitch) => setBrokerJobModel(endpoint, spec.ownerToken, spec.token, settings),
+    /** Whether the last refusal came from a worker that was finishing. */
+    isSettling: () => settling,
+    steer: (message: string) => steerBrokerJob(endpoint, spec.ownerToken, spec.token, message, onRefused),
+    setModel: (settings: ModelSwitch) => setBrokerJobModel(endpoint, spec.ownerToken, spec.token, settings, onRefused),
   };
 }
 function consumedIds(ctx: SessionContext): Set<string> {

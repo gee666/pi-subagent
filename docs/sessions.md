@@ -75,7 +75,9 @@ Quitting or crashing the main Pi process stops its workers. Reopening the sessio
 - Durable references retain output, usage, model, and tool counts across JSON/session restarts.
 - `/reload` keeps live workers: the old instance parks them on a process-global hand-off, and the reloaded instance adopts them when the same session starts with reason `reload`. A different session, an incompatible hand-off protocol, or no adoption within 60 seconds stops them as on quit. The same applies inside nested workers.
 
-Message acknowledgement is separate from worker completion. Retrying contact uses the same name without allocating a new worker or charging the same funded increase twice.
+Message acknowledgement is separate from worker completion. A running worker confirms a message once Pi has queued it, even during a long tool call; the model reads it after that call. If the worker is just finishing, `message_agent` waits for it to exit and resumes it with the message, so the caller never needs to retry. If a worker does not confirm within 30 seconds, the error says the message may still arrive and should not be sent again blindly.
+
+Contacting a worker again uses the same name without allocating a new worker or charging the same funded increase twice.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |

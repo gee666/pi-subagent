@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
-import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { test, type TestContext } from "node:test";
 import { runAttempt } from "../runner/attempt.js";
 import { makeRunningResult } from "./helpers/results.js";
 import type { RunningSubagentHandle } from "../runner/options.js";
 import { buildSubagentDetails } from "../types.js";
 
-test("Pi confirms steering, switches models and drains the custom continuation", { timeout: 30000 }, async (t) => {
+/** A real Pi worker with a fixture model, returned once its first turn has started. */
+async function startWorker(t: TestContext, task: string, steeringTimeoutMsOverride?: number) {
   const root = mkdtempSync(resolve("tmp/worker-steering-"));
   const previous = { ...process.env };
   const controller = new AbortController();
@@ -34,7 +36,8 @@ test("Pi confirms steering, switches models and drains the custom continuation",
       cwd: root,
       agents: [],
       agentName: "test",
-      task: "first",
+      task,
+      steeringTimeoutMsOverride,
       parentDepth: 0,
       parentAgentStack: [],
       maxDepth: 1,
@@ -65,7 +68,7 @@ test("Pi confirms steering, switches models and drains the custom continuation",
       "--no-context-files",
       "--approve",
     ],
-    "first",
+    task,
     0,
     () => {
       if (result.turnInProgress) started?.();
@@ -73,6 +76,11 @@ test("Pi confirms steering, switches models and drains the custom continuation",
   );
   await Promise.race([ready, done]);
   assert.ok(handle && result.turnInProgress, result.stderr);
+  return { handle, result, done };
+}
+
+test("Pi confirms steering, switches models and drains the custom continuation", { timeout: 30000 }, async (t) => {
+  const { handle, result, done } = await startWorker(t, "first");
   assert.equal(await handle.setModel?.({ provider: "worker-fixture", modelId: "missing" }), false);
   assert.equal(await handle.setModel?.({ provider: "worker-fixture", modelId: "fixture", thinking: "off" }), true);
   assert.equal(await handle.steer("second"), true);
@@ -83,5 +91,15 @@ test("Pi confirms steering, switches models and drains the custom continuation",
     ["lead_agent_message", "lead_agent_message"],
   );
   assert.match(JSON.stringify(result.messages.at(-1)), /second/);
+  assert.equal(result.usage.turns, 2);
+});
+
+test("steering is confirmed while a tool call outlasts the acknowledgment timeout", { timeout: 30000 }, async (t) => {
+  const { handle, result, done } = await startWorker(t, "slow tool", 1000);
+  while (!result.messages.some((m) => m.role === "assistant")) await delay(20);
+  assert.equal(await handle.steer("second"), true, result.stderr);
+  assert.equal(result.usage.turns, 1, "confirmed before the tool call ended");
+  assert.equal((await done).exitCode, 0, result.stderr);
+  assert.equal(JSON.stringify(result.messages).split("Message from lead agent:\\nsecond").length, 2, "delivered once");
   assert.equal(result.usage.turns, 2);
 });

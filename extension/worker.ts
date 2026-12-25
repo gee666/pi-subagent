@@ -28,6 +28,7 @@ export function registerWorker(state: ExtensionState): void {
   let closing = false;
   let epoch = state.workerConnection?.epoch ?? 0;
   let done: (() => void) | undefined;
+  let turnActive = false;
   const pending = state.workerConnection?.pending ?? new Set<string>();
   const emit = (event: object) => {
     if (socket?.writable) socket.write(JSON.stringify(event) + "\n");
@@ -68,8 +69,9 @@ export function registerWorker(state: ExtensionState): void {
         }
         pending.add(id);
         sendLeadMessage(pi, message, id, request.task === true);
-        // Pi queues steering synchronously during a run. Idle delivery is confirmed by message_start.
-        if (ctx.hasPendingMessages()) consumed(id);
+        // An active run has already queued the message, but may not read it until a long tool call ends.
+        // hasPendingMessages() ignores extension messages. Idle delivery is confirmed by message_start.
+        if (turnActive && !ctx.isIdle()) consumed(id);
         return;
       }
       if (type === "set_model" && typeof provider === "string" && typeof modelId === "string") {
@@ -152,6 +154,7 @@ export function registerWorker(state: ExtensionState): void {
       consumed(message.details.workerRequestId);
   });
   pi.on("turn_start", (event) => {
+    turnActive = true;
     epoch++;
     emit(event);
   });
@@ -166,6 +169,7 @@ export function registerWorker(state: ExtensionState): void {
   pi.on("tool_execution_end", ({ type, toolName, toolCallId }) => emit({ type, toolName, toolCallId }));
   pi.on("agent_end", () => emit({ type: "agent_end" }));
   pi.on("agent_settled", (_event, ctx) => {
+    turnActive = false;
     const current = epoch;
     setImmediate(() => {
       if (current === epoch && ctx.isIdle()) emit({ type: "agent_settled", epoch });

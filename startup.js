@@ -7188,7 +7188,7 @@ import * as fs19 from "node:fs";
 import * as path20 from "node:path";
 import { createHash as createHash4, createHmac as createHmac2, randomUUID as randomUUID5 } from "node:crypto";
 import { setTimeout as delay2 } from "node:timers/promises";
-async function commandBrokerJob(endpoint, targetToken, fields) {
+async function commandBrokerJob(endpoint, targetToken, fields, onRefused) {
   const manifest = readManifest(endpoint);
   const target = openTreeConcurrencyStore(manifest.concurrencyDirectory).get(targetToken);
   const id = createHash4("sha256").update(randomUUID5()).digest("hex");
@@ -7200,7 +7200,9 @@ async function commandBrokerJob(endpoint, targetToken, fields) {
   for (; ; ) {
     if (fs19.existsSync(reply)) {
       try {
-        return JSON.parse(fs19.readFileSync(reply, "utf8")).accepted === true;
+        const { accepted, settling } = JSON.parse(fs19.readFileSync(reply, "utf8"));
+        if (accepted !== true) onRefused?.(settling === true);
+        return accepted === true;
       } catch {
       }
     }
@@ -7208,11 +7210,11 @@ async function commandBrokerJob(endpoint, targetToken, fields) {
     await delay2(25);
   }
 }
-function steerBrokerJob(endpoint, ownerToken, targetToken, message) {
-  return commandBrokerJob(endpoint, targetToken, { ownerToken, message });
+function steerBrokerJob(endpoint, ownerToken, targetToken, message, onRefused) {
+  return commandBrokerJob(endpoint, targetToken, { ownerToken, message }, onRefused);
 }
-function setBrokerJobModel(endpoint, ownerToken, targetToken, settings) {
-  return commandBrokerJob(endpoint, targetToken, { kind: "model", ownerToken, settings });
+function setBrokerJobModel(endpoint, ownerToken, targetToken, settings, onRefused) {
+  return commandBrokerJob(endpoint, targetToken, { kind: "model", ownerToken, settings }, onRefused);
 }
 function parseModelSwitch(value) {
   if (!isRecord(value)) return void 0;
@@ -7297,7 +7299,7 @@ function processBrokerCommands(endpoint, store, handles) {
     const sender = lead ? store.get(request.senderToken) : void 0;
     const target = store.get(lead ? sender?.parentToken ?? "" : request.targetToken);
     if (!target || (lead ? sender?.status !== "running" || target.status !== "running" : target.parentToken !== request.ownerToken) || ["stopping", "canceled", "released", "rejected", "parking", "suspended", "waking"].includes(target.status)) {
-      writeExclusive(reply, { accepted: false });
+      writeExclusive(reply, { accepted: false, ...target?.status === "released" ? { settling: true } : {} });
       if (target && active.get(target.token) === file) active.delete(target.token);
       continue;
     }
@@ -7311,7 +7313,8 @@ function processBrokerCommands(endpoint, store, handles) {
     if (lead) store.markWaiting(target.token, false);
     active.set(target.token, file);
     const finish = (accepted) => {
-      if (!fs19.existsSync(reply)) writeExclusive(reply, { accepted });
+      if (!fs19.existsSync(reply))
+        writeExclusive(reply, { accepted, ...!accepted && handle.isSettling?.() ? { settling: true } : {} });
     };
     void Promise.resolve().then(() => {
       if (fs19.existsSync(reply)) return false;
@@ -7473,8 +7476,8 @@ function refreshUsage(state, ctx) {
     usageRefreshes.set(state, refresh);
   }
   if (refresh.pending) return;
-  const delay5 = Math.max(0, 100 - (Date.now() - refresh.last));
-  if (delay5 === 0) {
+  const delay6 = Math.max(0, 100 - (Date.now() - refresh.last));
+  if (delay6 === 0) {
     refresh.last = Date.now();
     updateCombinedUsageStatus(state, ctx);
   } else {
@@ -7487,7 +7490,7 @@ function refreshUsage(state, ctx) {
         current.last = Date.now();
         updateCombinedUsageStatus(state, ctx);
       },
-      delay5
+      delay6
     );
   }
 }
@@ -7549,9 +7552,15 @@ ${message}`),
   }
 }
 function brokerProxyHandle(endpoint, spec) {
+  let settling = false;
+  const onRefused = (value) => {
+    settling = value;
+  };
   return {
-    steer: (message) => steerBrokerJob(endpoint, spec.ownerToken, spec.token, message),
-    setModel: (settings) => setBrokerJobModel(endpoint, spec.ownerToken, spec.token, settings)
+    /** Whether the last refusal came from a worker that was finishing. */
+    isSettling: () => settling,
+    steer: (message) => steerBrokerJob(endpoint, spec.ownerToken, spec.token, message, onRefused),
+    setModel: (settings) => setBrokerJobModel(endpoint, spec.ownerToken, spec.token, settings, onRefused)
   };
 }
 function consumedIds(ctx) {
@@ -12322,6 +12331,9 @@ function modelSwitch(preset) {
   };
 }
 
+// extension/steering.ts
+import { setTimeout as delay4 } from "node:timers/promises";
+
 // extension/child-ownership.ts
 function assertDirectChild(state, name) {
   const agents = state.currentNamesFile ? readNamesRegistry(state.currentNamesFile).agents : {};
@@ -12348,8 +12360,53 @@ function assertChildCanReceiveMessage(state, name) {
   }
 }
 
+// extension/steering.ts
+var POLL_MS = 50;
+var RETRY_AFTER_FIX = "Message the subagent again after the fix.";
+async function steerWorker(state, ctx, name, message, checkCurrent) {
+  const namesFile = state.currentNamesFile;
+  const startedAt = Date.now();
+  const running = () => [...state.activeSubagents.values()].find((item) => item.name === name)?.handle;
+  const finishing = () => !schedulerFor(state).snapshot().some((item) => item.name === name) && (state.activeResumeNames.has(name) || [...state.backgroundJobs.values()].some((job) => job.names.includes(name)));
+  const pause = async () => {
+    await delay4(POLL_MS);
+    checkCurrent();
+    assertChildCanReceiveMessage(state, name);
+    if (namesFile && (readWorkerStops(namesFile).get(name) ?? 0) >= startedAt)
+      throw new Error(`Subagent "${name}" was stopped. The message was not sent.`);
+  };
+  for (let handle = running(); handle || finishing(); handle = running()) {
+    if (handle) {
+      const saved = namesFile ? readNamesRegistry(namesFile).agents[name] : void 0;
+      const preset = saved && currentPresetSettings(state, saved);
+      let ready = true;
+      if (saved && preset) {
+        assertLaunchModels(
+          ctx.modelRegistry,
+          [{ model: preset, preset: preset.intelligence }],
+          state.intelligencePresetsFile,
+          RETRY_AFTER_FIX
+        );
+        if (!sameModelSettings(saved, preset)) {
+          ready = await handle.setModel?.(modelSwitch(preset)) === true;
+          if (ready) await updateNameRecord(namesFile, name, preset);
+          else if (!handle.isSettling?.())
+            throw new Error(`Subagent "${name}" could not switch to ${preset.model}. The message was not sent.`);
+        }
+      }
+      if (ready && await handle.steer(message) !== false) return true;
+      if (!handle.isSettling?.())
+        throw new Error(
+          `Subagent "${name}" has not confirmed the message. It may still arrive, so do not send it again unless the subagent's next report shows it was missed.`
+        );
+    }
+    await pause();
+  }
+  return false;
+}
+
 // extension/external-message.ts
-import { setTimeout as delay4 } from "node:timers/promises";
+import { setTimeout as delay5 } from "node:timers/promises";
 var PICKUP_WAIT_MS = 3e3;
 function isOwnTreeName(state, name) {
   const key = name.toLowerCase();
@@ -12383,7 +12440,7 @@ async function messageExternalAgent(state, name, message, options = {}) {
     if (pickup === "delivered") return `Message delivered to external agent "${recipient.name}" (${how}).`;
     if (pickup === "rejected")
       throw new Error(`External agent "${recipient.name}" switched sessions; the message was not delivered.`);
-    await delay4(50);
+    await delay5(50);
   }
   return `Message queued for external agent "${recipient.name}"; it has not picked it up yet.`;
 }
@@ -12391,7 +12448,6 @@ async function messageExternalAgent(state, name, message, options = {}) {
 // extension/message-tool.ts
 var CHILD_DESCRIPTION = "Send the same message to one or more named subagents. Running subagents are steered; idle subagents resume with their saved context. Subagents launched with an intelligence preset follow its current settings; others keep their original model. Returns without waiting for completion. Optional max_subagents_allowed replaces its lifetime descendant cap without resetting spending or refunding reserved slots. Omit to retain its allowance.";
 var EXTERNAL_DESCRIPTION = " You can also message other main agents on this machine by the names discover_external_agents lists, for example to coordinate shared resources. Running agents are steered and idle ones wake up; they can reply to you the same way. max_subagents_allowed does not apply to external agents.";
-var RETRY = "Message the subagent again after the fix.";
 function registerMessageAgentTool(state) {
   registerMessageBatchTool(state, {
     name: MESSAGE_AGENT_TOOL_NAME,
@@ -12450,7 +12506,6 @@ function registerMessageAgentTool(state) {
         recordToolCallStart(toolCallId);
         updateLatestBroadcastTargets(state, void 0);
         const runningHandle = () => Array.from(state.activeSubagents.values()).find((item) => item.name === name);
-        const pendingJob = () => Array.from(state.backgroundJobs.values()).find((job) => job.names.includes(name));
         const overrideBudget = (budget2) => {
           if (max_subagents_allowed === void 0) return;
           if (!budget2)
@@ -12463,36 +12518,13 @@ function registerMessageAgentTool(state) {
             state.currentDepth === 0 ? "main" : "subagent"
           );
         };
-        const running = runningHandle();
-        if (running) {
-          if (max_subagents_allowed !== void 0) {
-            if (!namesFile) throw new Error("No subagent name registry is available in this session.");
-            overrideBudget(readNamesRegistry(namesFile).agents[name]?.budget);
-          }
-          const saved = namesFile ? readNamesRegistry(namesFile).agents[name] : void 0;
-          const preset2 = saved && currentPresetSettings(state, saved);
-          if (saved && preset2) {
-            assertLaunchModels(
-              ctx.modelRegistry,
-              [{ model: preset2, preset: preset2.intelligence }],
-              state.intelligencePresetsFile,
-              RETRY
-            );
-            if (!sameModelSettings(saved, preset2)) {
-              if (!await running.handle.setModel?.(modelSwitch(preset2)))
-                throw new Error(`Subagent "${name}" could not switch to ${preset2.model}. The message was not sent.`);
-              await updateNameRecord(namesFile, name, preset2);
-            }
-          }
-          const accepted = await running.handle.steer(message);
-          if (accepted !== false) {
-            const queued = schedulerFor(state).treeStore?.snapshot().some((entry) => entry.name === name && entry.status === "queued");
-            return result(
-              `Message ${queued ? "queued for" : "sent to"} subagent "${name}".`,
-              queued ? "queued" : "sent"
-            );
-          }
-          throw new Error(`Subagent "${name}" could not accept steering. Retry when it finishes.`);
+        if (runningHandle() && max_subagents_allowed !== void 0) {
+          if (!namesFile) throw new Error("No subagent name registry is available in this session.");
+          overrideBudget(readNamesRegistry(namesFile).agents[name]?.budget);
+        }
+        if (await steerWorker(state, ctx, name, message, checkCurrent)) {
+          const queued = schedulerFor(state).treeStore?.snapshot().some((entry) => entry.name === name && entry.status === "queued");
+          return result(`Message ${queued ? "queued for" : "sent to"} subagent "${name}".`, queued ? "queued" : "sent");
         }
         const scheduler = schedulerFor(state);
         const scheduled = scheduler.snapshot().find((item) => item.name === name);
@@ -12515,13 +12547,10 @@ function registerMessageAgentTool(state) {
           });
           return result(`Message queued for subagent "${name}".`, "queued");
         }
-        if (pendingJob()) throw new Error(`Subagent "${name}" is settling. Retry when it finishes.`);
         if (!namesFile)
           throw new Error(
             "No subagent name registry is available in this session. Subagents cannot be resumed by name here."
           );
-        if (localGuards.has(name))
-          throw new Error(`Subagent "${name}" is already being resumed. Retry when it starts.`);
         localGuards.add(name);
         guardedName = name;
         preparation = scheduler.prepare(name, { signal });
@@ -12568,7 +12597,7 @@ function registerMessageAgentTool(state) {
             ctx.modelRegistry,
             [{ model: preset, preset: preset.intelligence }],
             state.intelligencePresetsFile,
-            RETRY
+            RETRY_AFTER_FIX
           );
         const savedModel = preset ? void 0 : findModelProblem(ctx.modelRegistry, original);
         if (savedModel)
@@ -12977,6 +13006,7 @@ function registerWorker(state) {
   let closing = false;
   let epoch = state.workerConnection?.epoch ?? 0;
   let done;
+  let turnActive = false;
   const pending2 = state.workerConnection?.pending ?? /* @__PURE__ */ new Set();
   const emit = (event) => {
     if (socket?.writable) socket.write(JSON.stringify(event) + "\n");
@@ -13016,7 +13046,7 @@ function registerWorker(state) {
         }
         pending2.add(id);
         sendLeadMessage(pi, message, id, request.task === true);
-        if (ctx.hasPendingMessages()) consumed(id);
+        if (turnActive && !ctx.isIdle()) consumed(id);
         return;
       }
       if (type === "set_model" && typeof provider === "string" && typeof modelId === "string") {
@@ -13087,6 +13117,7 @@ function registerWorker(state) {
       consumed(message.details.workerRequestId);
   });
   pi.on("turn_start", (event) => {
+    turnActive = true;
     epoch++;
     emit(event);
   });
@@ -13100,6 +13131,7 @@ function registerWorker(state) {
   pi.on("tool_execution_end", ({ type, toolName, toolCallId }) => emit({ type, toolName, toolCallId }));
   pi.on("agent_end", () => emit({ type: "agent_end" }));
   pi.on("agent_settled", (_event, ctx) => {
+    turnActive = false;
     const current = epoch;
     setImmediate(() => {
       if (current === epoch && ctx.isIdle()) emit({ type: "agent_settled", epoch });
