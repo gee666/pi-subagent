@@ -294,9 +294,8 @@ export function buildPiArgs(
     const savedFile =
       savedSessionFile === undefined ? (sessionDir ? latestSessionFile(sessionDir) : undefined) : savedSessionFile;
     if (savedFile) args.push("--session", savedFile);
-    else if (resumeSettings)
+    else
       throw new Error(`Cannot resume named subagent: no saved session file in ${sessionDir ?? "(missing directory)"}.`);
-    else args.push("--continue"); // Legacy recovery without a saved transcript can start from its task.
   }
 
   // Named resumes bypass today's parent, agent definition, CLI defaults, and presets.
@@ -334,11 +333,6 @@ export function buildPiArgs(
   if (systemPromptPath) args.push("--append-system-prompt", systemPromptPath);
   return {
     args,
-    prompt:
-      rawPrompt || agent.source === "default"
-        ? task
-        : resumeSession
-          ? `Continue the previous task from where you left off. Original task: ${task}`
-          : `Task: ${task}`,
+    prompt: rawPrompt || agent.source === "default" ? task : `Task: ${task}`,
   };
 }

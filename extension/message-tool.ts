@@ -283,7 +283,6 @@ export function registerMessageAgentTool(state: ExtensionState) {
                 if (generation === state.lifecycleGeneration) trackedOnUpdate(partial);
               },
               makeDetails,
-              undefined,
               () => resolution.sessionDir,
               true,
               undefined,

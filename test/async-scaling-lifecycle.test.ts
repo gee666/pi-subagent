@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { replayWorkerSettings } from "./helpers/replay-worker.js";
 import { retainCompletionDelivery, releaseCompletionDelivery, startBackground } from "../extension/async-jobs.js";
 import { emitNestedProgressToParent, trackProgress } from "../extension/progress.js";
 import type { ExtensionState } from "../extension/state.js";
@@ -256,27 +257,24 @@ test("throwing onHandle stops and settles a child instead of leaking it", { time
 });
 
 test("async batches release finished transcripts but preserve output, errors, and subtree usage", async () => {
-  const bulk = "private-transcript".repeat(10000);
+  const bulk = "private-transcript".repeat(3000);
   const child = makeResult({ name: "child", usage: { ...emptyUsage(), cost: 4 } });
-  const result = makeResult({
-    name: "parent",
-    usage: { ...emptyUsage(), cost: 2 },
-    messages: [
-      { role: "toolResult", toolName: "subagents", details: buildSubagentDetails("single", "spawn", null, [child]) },
-      {
-        role: "assistant",
-        content: [
-          { type: "thinking", thinking: bulk },
-          { type: "text", text: "saved answer" },
-        ],
-      },
-    ],
-  });
-  let snapshots = 0,
-    original: SingleResult | undefined;
+  const messages = [
+    { role: "toolResult", toolName: "subagents", details: buildSubagentDetails("single", "spawn", null, [child]) },
+    {
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: bulk },
+        { type: "text", text: "saved answer" },
+      ],
+      stopReason: "stop",
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 2 } },
+    },
+  ];
+  let original: SingleResult | undefined;
   const response = await executeParallelSubprocess(
-    [{ agent: result.agent, task: result.task }],
-    [],
+    [{ agent: "worker", task: "work" }],
+    [{ name: "worker", description: "", systemPrompt: "", source: "user", filePath: "" }],
     process.cwd(),
     0,
     3,
@@ -284,11 +282,10 @@ test("async batches release finished transcripts but preserve output, errors, an
     false,
     undefined,
     (partial) => {
-      snapshots++;
-      assert.equal(partial.details.results[0].messages.length, 0);
+      const [current] = partial.details.results;
+      if (current.exitCode !== -1) assert.equal(current.messages.length, 0);
     },
     details,
-    [result],
     undefined,
     false,
     undefined,
@@ -297,18 +294,16 @@ test("async batches release finished transcripts but preserve output, errors, an
     undefined,
     {
       compactCompletedResults: true,
-      settings: {},
+      settings: replayWorkerSettings(messages),
       onResult(_index, completed) {
         original = completed;
       },
     },
   );
-  assert.equal(original, result, "the completion callback still receives the original result");
+  assert.equal(original?.messages.length, 2, "the completion callback still receives the full transcript");
   assert.equal(response.details.results[0].messages.length, 0);
   assert.equal(response.details.results[0].subtreeUsageSummary?.costUsd, 6);
   assert.equal(response.details.results[0].finalOutput, "saved answer");
   assert.ok(response.content[0].text.includes("saved answer"));
   assert.ok(!JSON.stringify(response).includes(bulk));
-  assert.equal(snapshots, 2);
-  assert.equal(result.messages.length, 2, "never mutate the caller's saved result");
 });

@@ -44,7 +44,6 @@ export interface BrokerJobSpec {
   sessionRoot: string;
   namesFile: string;
   resumeSession: boolean;
-  initialResult?: SingleResult;
   fallbackModel?: string;
   resumeSettings?: SubagentModelSettings;
   intelligencePresets?: IntelligencePreset[];

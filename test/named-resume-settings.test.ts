@@ -91,7 +91,6 @@ test("named runner bypasses automatic/disabled presets and preserves pending and
       controller.signal,
       (partial) => updates.push(partial.details.results),
       (results) => buildLiveSubagentDetails("parallel", "spawn", null, results),
-      undefined,
       () => process.cwd(),
       true,
       undefined,

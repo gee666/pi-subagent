@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { findLatestResumableSubagentCalls } from "../resume.js";
 import { publishCompletion } from "../extension/completion.js";
 import type { ExtensionState } from "../extension/state.js";
 import { collectCombinedUsageStatusLine, collectLiveUsageSummary } from "../extension/usage.js";
@@ -13,15 +12,7 @@ import {
   getNestedSubagentResults,
   type SingleResult,
 } from "../types.js";
-import {
-  assistantSubagentCall,
-  assistantText,
-  makeCtx,
-  makeResult,
-  subagentToolResult,
-  tasks,
-  userText,
-} from "./fixtures/resume.js";
+import { assistantSubagentCall, makeCtx, makeResult, subagentToolResult, tasks } from "./fixtures/resume.js";
 import { messageEntry } from "./helpers/extension.js";
 
 function worker(index: number, cost = 0, overrides: Partial<SingleResult> = {}): SingleResult {
@@ -68,75 +59,6 @@ function messages(entries: SessionEntry[]) {
 function roundTrip<T>(value: T): T {
   return JSON.parse(JSON.stringify(value));
 }
-
-test("partial async completion leaves only the unfinished sibling across later conversation", () => {
-  const entries = roundTrip([
-    ...launch(),
-    assistantText("I am doing other work."),
-    completion("launch", 1),
-    userText("Keep going."),
-  ]);
-  const plans = findLatestResumableSubagentCalls(makeCtx(entries));
-  assert.equal(plans.length, 1);
-  assert.equal(plans[0].previousToolCallId, "launch");
-  assert.deepEqual(plans[0].tasks, [tasks[0]]);
-  assert.deepEqual(plans[0].taskIndexes, [0]);
-  assert.deepEqual(
-    plans[0].details?.results.map((result) => [result.name, result.exitCode]),
-    [["Ada", -1]],
-  );
-  assert.deepEqual(findLatestResumableSubagentCalls(makeCtx([...entries, completion("launch", 0)])), []);
-});
-
-test("all unfinished async launches survive later turns, but legacy recovery remains tail-only", () => {
-  const entries = [
-    ...launch("first"),
-    assistantText("More work"),
-    ...launch("second", [
-      worker(0, 0, { name: "Cy", sessionDir: "/second/0" }),
-      worker(1, 0, { name: "Di", sessionDir: "/second/1" }),
-    ]),
-    userText("Continue"),
-  ];
-  assert.deepEqual(
-    findLatestResumableSubagentCalls(makeCtx(entries)).map((plan) => plan.previousToolCallId),
-    ["first", "second"],
-  );
-  const legacy = [assistantSubagentCall("legacy"), subagentToolResult("legacy"), userText("Continue")];
-  assert.deepEqual(findLatestResumableSubagentCalls(makeCtx(legacy)), []);
-});
-
-test("failed async completions are final and unrelated completion IDs cannot finish a launch", () => {
-  const failed = worker(0, 2, { exitCode: 1, errorMessage: "failed" });
-  const entries = [
-    ...launch(),
-    completion("unrelated", 1, worker(1, 3, { exitCode: 0, name: "Cy", sessionDir: "/unrelated" })),
-    completion("launch", 0, failed),
-    assistantText("Later"),
-  ];
-  const [plan] = findLatestResumableSubagentCalls(makeCtx(entries));
-  assert.deepEqual(plan.tasks, [tasks[1]]);
-  assert.deepEqual(
-    plan.details?.results.map((result) => [result.name, result.exitCode]),
-    [["Bo", -1]],
-  );
-});
-
-test("a recovered batch does not reopen or duplicate the original async launch", () => {
-  const entries = [
-    ...launch("original"),
-    completion("original", 0),
-    ...launch("recovery", [worker(1)], [tasks[1]]),
-    userText("Later"),
-  ];
-  const plans = findLatestResumableSubagentCalls(makeCtx(entries));
-  assert.deepEqual(
-    plans.map((plan) => [plan.previousToolCallId, plan.taskIndexes]),
-    [["original", [1]]],
-  );
-  entries.push(completion("recovery", 0, worker(1, 3, { exitCode: 0 })));
-  assert.deepEqual(findLatestResumableSubagentCalls(makeCtx(entries)), []);
-});
 
 test("durable completions replace only their worker in a live partial batch", () => {
   const entries = [...launch(), completion("launch", 0)];

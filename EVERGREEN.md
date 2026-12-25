@@ -13,14 +13,14 @@ Stopping a subtree must neither kill siblings nor refund reserved delegation cap
 Workers retain their original effective model, thinking level, settings, and saved conversation on resume.
 
 ## Pi integration (public APIs)
-`index.ts` registers tools, commands, flags, lifecycle hooks, custom messages/renderers, and a recovery provider.
+`index.ts` registers tools, commands, flags, lifecycle hooks, and custom messages/renderers.
 `sendMessage` steering and `agent_before_settle` keep completion delivery alive in print/JSON modes.
 Session-manager entries/branches persist identities and budgets; `SessionManager` selects saved sessions.
 Children use Pi CLI options and an extension-owned local connection for prompts, steering, and events.
 Interactive workers run in Shellfox subtabs; background workers run in print mode with stdin ignored.
 A small script owns each subtab and starts Pi on the root's command, so parking kills Pi but keeps the tab.
 Exported package/settings discovery APIs enforce child extension exclusions and project trust.
-`pi-ai` provider helpers support recovery; `pi-tui` supplies widgets, key handling, and transcript overlays.
+`pi-tui` supplies widgets, key handling, and transcript overlays.
 Idle Escape stops subagent work through a wrapper around the main editor's `onEscape`, installed with
 `ui.setEditorComponent` and composed with any earlier factory. Pi calls `onEscape` only while the editor
 has focus, so overlays and dialogs keep Escape. `agent_settled.aborted` never stops subagents; it re-records
@@ -43,7 +43,7 @@ Launch validation uses `modelRegistry.find`/`getAll`, and preset changes reach l
 Idle Escape depends on CustomEditor `onEscape` wiring; an extension that later sets an editor without composing drops it.
 Settlement versus queued steering can cause premature exit, lost completions, or duplicate continuation.
 Broker persistence, process identity, FIFO admission, parking, cancellation, and PID cleanup must agree.
-Saved branch selection, custom-message formats, owner tokens, and budget ledgers govern safe recovery.
+Saved branch selection, custom-message formats, owner tokens, and budget ledgers govern safe resumes.
 Named resumes recover the explicit provider from session entries; provider IDs may contain slashes.
 Resource discovery/trust and CLI forwarding can change between Pi releases; filtering must fail closed.
 Real model tests require credentials, available provider quota, network access, and tool-following; terminal themes need manual checks.
@@ -60,7 +60,7 @@ It launches real lead/worker model calls, verifies asynchronous completion reach
 then reopens the lead and asks the same worker to recall a deleted file from its saved session.
 Sessions remain enabled; spawned lead Pi stdin is ignored. Auth/models are copied to a disposable agent dir.
 Existing broker/tree tests protect caps and parking; stop/ownership/budget tests protect delegation boundaries.
-Print-lifecycle, steering, recovery, usage, and render tests cover delivery, reconstruction, accounting, and UI.
+Print-lifecycle, steering, resume, usage, and render tests cover delivery, reconstruction, accounting, and UI.
 Interrupt tests cover idle-Escape cancellation of real workers, main-only aborts, and the Escape cases owned
 by bash mode, running commands, and busy sessions. `interrupt-sdk.test.ts` drives actual SDK aborts and checks
 that queued completions survive them once. Focus routing to overlays remains Pi-owned; the editor wiring

@@ -6,7 +6,6 @@ import {
   type SingleResult,
   type SubagentDetails,
   emptyUsage,
-  isResultSuccess,
   compactSingleResultForDurableDetails,
   isResultError,
   usageSummaryToUsageStats,
@@ -21,7 +20,6 @@ import {
 } from "../shared.js";
 import type { DetailsFactory, OnUpdateCallback, RunningSubagentHandle, RunAgentOptions } from "./options.js";
 import { configuredNonNegativeInt } from "./constants.js";
-import { sessionDirExists } from "./files.js";
 import { runAgentSubprocess } from "./single.js";
 import { ProgressCoalescer } from "./progress-coalescer.js";
 import { WorkerScheduler, type WorkerStatus } from "./worker-scheduler.js";
@@ -38,7 +36,6 @@ export async function executeParallelSubprocess(
   signal: AbortSignal | undefined,
   onUpdate: OnUpdateCallback | undefined,
   makeDetails: DetailsFactory,
-  resumeResults?: SingleResult[],
   getSessionDir?: (index: number, task: { agent: string; task: string }) => string | undefined,
   resumeExistingSessions = false,
   sessionRoot?: string,
@@ -124,8 +121,6 @@ export async function executeParallelSubprocess(
     : makeDetails;
 
   const allResults: SingleResult[] = tasks.map((t, index) => {
-    const previous = resumeResults?.[index];
-    if (previous && isResultSuccess(previous)) return completed(previous);
     let intelligence: string | undefined;
     try {
       intelligence = extras?.resumeSettings
@@ -135,22 +130,20 @@ export async function executeParallelSubprocess(
       // Let the single runner report invalid selections as aligned task failures.
     }
     return {
-      ...(previous ?? {
-        agent: t.agent,
-        agentSource: "unknown" as const,
-        task: t.task,
-        name: extras?.names?.[index],
-        startedAt: Date.now(),
-        lastActionAt: Date.now(),
-        exitCode: -1,
-        messages: [],
-        stderr: "",
-        usage: emptyUsage(),
-        toolCalls: {},
-        completedTurns: 0,
-        turnInProgress: false,
-        liveLog: [],
-      }),
+      agent: t.agent,
+      agentSource: "unknown" as const,
+      task: t.task,
+      name: extras?.names?.[index],
+      startedAt: Date.now(),
+      lastActionAt: Date.now(),
+      exitCode: -1,
+      messages: [],
+      stderr: "",
+      usage: emptyUsage(),
+      toolCalls: {},
+      completedTurns: 0,
+      turnInProgress: false,
+      liveLog: [],
       intelligence,
       ...(extras?.resumeSettings
         ? { model: extras.resumeSettings[index].model, thinking: extras.resumeSettings[index].thinking }
@@ -228,18 +221,7 @@ export async function executeParallelSubprocess(
       taskSignal: AbortSignal,
       treeAdmission?: TreeWorkerAdmission,
     ): Promise<SingleResult> => {
-      const previousResult = resumeResults?.[index];
-      if (previousResult && isResultSuccess(previousResult)) {
-        extras?.onResult?.(index, previousResult);
-        const result = allResults[index];
-        progress?.request();
-        return result;
-      }
-      const savedSessionDir = previousResult?.sessionDir;
-      const savedSessionDirExists = sessionDirExists(savedSessionDir);
-      const shouldResumeThisSession =
-        resumeExistingSessions && (!previousResult || !savedSessionDir || savedSessionDirExists);
-      const sessionDir = shouldResumeThisSession && savedSessionDirExists ? savedSessionDir : getSessionDir?.(index, t);
+      const sessionDir = getSessionDir?.(index, t);
       let result: SingleResult;
       const onLeadMessage = extras?.onLeadMessage;
       try {
@@ -255,7 +237,7 @@ export async function executeParallelSubprocess(
           subagentName: extras?.names?.[index],
           rawPrompt: extras?.rawPrompts === true,
           namesFile: extras?.namesFile,
-          budget: extras?.budgets?.[index] ?? previousResult?.budget,
+          budget: extras?.budgets?.[index],
           parentDepth,
           parentAgentStack,
           maxDepth,
@@ -265,8 +247,7 @@ export async function executeParallelSubprocess(
           signal: taskSignal,
           sessionDir,
           sessionRoot,
-          resumeSession: shouldResumeThisSession && !!sessionDir,
-          initialResult: previousResult,
+          resumeSession: resumeExistingSessions,
           fallbackModel,
           intelligence: t.intelligence,
           intelligencePresets: extras?.intelligencePresets,
@@ -299,9 +280,6 @@ export async function executeParallelSubprocess(
     // Admit every task synchronously before returning control to the async tool receipt.
     // Limiting the map itself would hide queued siblings from stop/message APIs.
     const pendingTasks = tasks.map((task, index) => {
-      if (resumeResults?.[index] && isResultSuccess(resumeResults[index])) {
-        return runTask(task, index, new AbortController().signal);
-      }
       const name = extras?.names?.[index] ?? `batch-${crypto.randomUUID()}-${index}`;
       const ticket = scheduler.schedule(name, (taskSignal, admission) => runTask(task, index, taskSignal, admission), {
         signal: batchSignal,

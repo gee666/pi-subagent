@@ -103,7 +103,7 @@ export function buildUsageSummary(results: SingleResult[]): SubagentUsageSummary
   for (const result of results) {
     // Completed siblings restored from durable details no longer have their
     // nested transcripts. Reuse the persisted subtree total instead of
-    // silently dropping descendant accounting during a crash-resume rebuild.
+    // silently dropping descendant accounting when rebuilding from saved details.
     if (result.subtreeUsageSummary) {
       addUsageSummary(total, withSubagentIdentities(result.subtreeUsageSummary, [result]));
       continue;

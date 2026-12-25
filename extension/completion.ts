@@ -84,5 +84,5 @@ export function publishCompletion(
     }
   };
   (state.pendingCompletionInterrupts ??= new Map()).set(deliveryId, deliver);
-  scheduleSessionTask(state, () => deliver(), 0, false, true);
+  scheduleSessionTask(state, () => deliver(), 0, true);
 }

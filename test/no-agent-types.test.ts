@@ -2,20 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_AGENT } from "../agents.js";
 import { findPersistedBudget, readBudget } from "../budget.js";
 import { parseIntelligencePresets } from "../intelligence.js";
 import { findPersistedNamesIdentity, readNamesRegistry } from "../names.js";
-import { findLatestResumableSubagentCalls } from "../resume.js";
-import {
-  createIntelligenceSchemas,
-  findRecoveryPlanIndex,
-  prepareRecoveryArguments,
-  validatePreparedArguments,
-} from "../extension/schemas.js";
-import { createExtensionHarness, messageEntry, model } from "./helpers/extension.js";
+import { createIntelligenceSchemas, validatePreparedArguments } from "../extension/schemas.js";
+import { createExtensionHarness, model } from "./helpers/extension.js";
 import { settingsFixture } from "./helpers/settings.js";
 import { simulatedTreeWorker } from "./helpers/tree-concurrency.js";
 
@@ -90,7 +83,6 @@ test("untyped workers retain task-only prompts, budgets, names, models, and name
   f.write(f.agent, {
     runner: { command: process.execPath, argsPrefix: [script] },
     limits: { total: 10 },
-    resume: { disableAuto: true },
   });
   process.env.PI_SUBAGENT_SESSION_ROOT = path.join(f.root, "sessions");
   const host = createExtensionHarness();
@@ -204,7 +196,6 @@ test("untyped workers retain task-only prompts, budgets, names, models, and name
     for (const choices of [configured.slice(0, 1), configured]) {
       f.write(f.agent, {
         runner: { command: process.execPath, argsPrefix: [script] },
-        resume: { disableAuto: true },
         "subagents-models": choices,
       });
       await host.emit("session_start", {}, ctx);
@@ -251,51 +242,6 @@ test("untyped workers retain task-only prompts, budgets, names, models, and name
     assert.equal(Object.hasOwn(itemFields(), "agent"), false);
   } finally {
     await host.emit("session_shutdown", {}, ctx);
-    f.close();
-  }
-});
-
-test("crash recovery accepts task-only recorded calls and keeps the saved worker identity", () => {
-  const f = settingsFixture();
-  try {
-    const host = createExtensionHarness();
-    const task = { task: "unfinished", max_subagents_allowed: 0 };
-    const ctx = host.makeCtx([
-      messageEntry(
-        fauxAssistantMessage(
-          {
-            type: "toolCall",
-            id: "interrupted",
-            name: "subagents",
-            arguments: { tasks: [task] },
-          },
-          { stopReason: "toolUse" },
-        ),
-        "call",
-      ),
-    ]);
-    const plans = findLatestResumableSubagentCalls(ctx);
-    assert.equal(plans.length, 1);
-    assert.equal(plans[0].tasks[0].agent, "");
-    const prepared = prepareRecoveryArguments({ tasks: plans[0].tasks }, plans, [], undefined, false);
-    assert.deepEqual(prepared, { tasks: [task] });
-    validatePreparedArguments(createIntelligenceSchemas([], undefined, false).subagents, prepared);
-    assert.equal(findRecoveryPlanIndex([{ ...task, agent: "" }], plans, [], undefined, false), 0);
-    const legacyPlans = [{ previousToolCallId: "legacy", tasks: [{ ...task, agent: "old-type" }] }];
-    assert.deepEqual(prepareRecoveryArguments({ tasks: legacyPlans[0].tasks }, legacyPlans, [], undefined, false), {
-      tasks: [task],
-    });
-    assert.equal(findRecoveryPlanIndex([{ ...task, agent: "" }], legacyPlans, [], undefined, false), 0);
-    const mismatched = { tasks: [{ ...task, agent: "unknown" }] };
-    assert.equal(prepareRecoveryArguments(mismatched, plans, [], undefined, false), mismatched);
-    assert.equal(prepareRecoveryArguments(mismatched, legacyPlans, [], undefined, false), mismatched);
-    assert.throws(() =>
-      validatePreparedArguments(
-        createIntelligenceSchemas([], undefined, false).subagents,
-        prepareRecoveryArguments({ tasks: [{ ...task, agent: "unknown" }] }, [], [], undefined, false),
-      ),
-    );
-  } finally {
     f.close();
   }
 });

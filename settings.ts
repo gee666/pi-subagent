@@ -24,7 +24,6 @@ export const SETTING_DEFINITIONS = [
   ["limits", "concurrency", "PI_SUBAGENT_MAX_CONCURRENCY", "integer"],
   ["delegation", "depth", "PI_SUBAGENT_MAX_DEPTH", "integer"],
   ["delegation", "preventCycles", "PI_SUBAGENT_PREVENT_CYCLES", "boolean"],
-  ["resume", "disableAuto", "PI_SUBAGENT_DISABLE_RESUME", "boolean"],
   ["models", "intelligence", "PI_SUBAGENT_INTELLIGENCE", "boolean"],
   ["models", "fallback", "PI_SUBAGENT_FALLBACK_MODEL", "string"],
   ["runner", "shellfox", "PI_SUBAGENT_SHELLFOX", "shellfox"],

@@ -1,8 +1,8 @@
-import { createIntelligenceSchemas, validatePreparedArguments } from "./schemas.js";
+import { createIntelligenceSchemas, prepareIntelligenceArguments, validatePreparedArguments } from "./schemas.js";
 import { selectIntelligence } from "../intelligence.js";
 import { resolveLaunchModelSettings } from "../runner/arguments.js";
 import { DEFAULT_AGENT, discoverAgents } from "../agents.js";
-import { isBranchBudgetAmount, SubagentBudgetError } from "../budget.js";
+import { isBranchBudgetAmount, reserveSubagentBudgets, SubagentBudgetError, type SubagentBudget } from "../budget.js";
 import { allocateSubagentNames } from "../names.js";
 import { agentsDirectory } from "../storage/agent-directory.js";
 import { recordToolCallStart, renderCall, renderResult } from "../render.js";
@@ -28,15 +28,8 @@ import {
 } from "./policy.js";
 import { trackProgress } from "./progress.js";
 import { getSubagentsToolDescription } from "./prompts.js";
-import { getParentModelForSubagent, getSessionDirForTask } from "./runtime.js";
-import { launchBudgets } from "./launch-budgets.js";
+import { ensureBudget, getSessionDirForTask } from "./runtime.js";
 import { resolveTaskCwd } from "./task-cwd.js";
-import {
-  findRecoveryPlanIndex,
-  getPreparedRecoveryPlan,
-  prepareIntelligenceArguments,
-  prepareRecoveryArguments,
-} from "./schemas.js";
 import type { ExtensionState } from "./state.js";
 
 export function registerSubagentsTool(state: ExtensionState) {
@@ -55,16 +48,7 @@ export function registerSubagentsTool(state: ExtensionState) {
       state.configuredToolPrompts[SUBAGENT_TOOL_NAME] ?? getSubagentsToolDescription(hasAgentTypes, allowCwd),
     parameters,
     prepareArguments(args) {
-      return validatePreparedArguments(
-        parameters,
-        prepareRecoveryArguments(
-          prepareIntelligenceArguments(args, "tasks"),
-          state.pendingResumePlans,
-          state.intelligencePresets,
-          state.settings,
-          hasAgentTypes,
-        ),
-      );
+      return validatePreparedArguments(parameters, prepareIntelligenceArguments(args, "tasks"));
     },
 
     async execute(toolCallId, params, signal, _onUpdate, ctx) {
@@ -96,7 +80,6 @@ export function registerSubagentsTool(state: ExtensionState) {
             };
           }
 
-          // Resolved separately: recovery matching compares the cwd exactly as the model passed it.
           const cwds = tasks.map((task, index) => resolveTaskCwd(ctx.cwd, task.cwd, index));
           for (const [index, task] of tasks.entries()) {
             selectIntelligence(state.intelligencePresets, task.intelligence, state.settings);
@@ -106,7 +89,7 @@ export function registerSubagentsTool(state: ExtensionState) {
               );
             }
           }
-          const parentModel = formatModelFlag(getParentModelForSubagent(state, ctx));
+          const parentModel = formatModelFlag(ctx.model);
           assertLaunchModels(
             ctx.modelRegistry,
             tasks.map((task) => {
@@ -186,43 +169,9 @@ export function registerSubagentsTool(state: ExtensionState) {
             }
           }
 
-          const boundPlan = state.recoveryPlansByToolCallId?.get(toolCallId) ?? getPreparedRecoveryPlan(params);
-          const resumePlanIndex = boundPlan
-            ? state.pendingResumePlans.indexOf(boundPlan)
-            : findRecoveryPlanIndex(
-                tasks,
-                state.pendingResumePlans,
-                state.intelligencePresets,
-                state.settings,
-                hasAgentTypes,
-              );
-          if (
-            boundPlan &&
-            (resumePlanIndex < 0 ||
-              findRecoveryPlanIndex(tasks, [boundPlan], state.intelligencePresets, state.settings, hasAgentTypes) < 0)
-          ) {
-            throw new Error("Subagent recovery plan is no longer pending or its arguments have changed.");
-          }
-          const resumePlan = resumePlanIndex >= 0 ? state.pendingResumePlans[resumePlanIndex] : null;
-          if (resumePlan) {
-            tasks.forEach((task, index) => {
-              if (!hasAgentTypes) task.agent = resumePlan.tasks[index].agent;
-              if (!agents.some((agent) => agent.name === task.agent)) {
-                agents.push({ ...DEFAULT_AGENT, name: task.agent });
-              }
-            });
-          }
           if (launchGeneration !== state.lifecycleGeneration || signal?.aborted)
             throw new SubagentBudgetError("Launch canceled or session changed. No slots were reserved.");
-          // A recovery plan may hold only the interrupted subset of its launch,
-          // so each worker keeps its recorded or original-slot session directory.
-          const sessionDirFor = (index: number) =>
-            resumePlan?.details?.results[index]?.sessionDir ??
-            getSessionDirForTask(
-              state,
-              resumePlan?.previousToolCallId ?? toolCallId,
-              resumePlan?.taskIndexes?.[index] ?? index,
-            );
+          const sessionDirFor = (index: number) => getSessionDirForTask(state, toolCallId, index);
           const runnable = tasks
             .map(({ agent, task, max_subagents_allowed }, index) => ({
               index,
@@ -231,18 +180,20 @@ export function registerSubagentsTool(state: ExtensionState) {
             .filter(
               ({ task, index }) => !cyclicTaskIndexes.has(index) && agents.some((agent) => agent.name === task.agent),
             );
-          const budgets = launchBudgets(state, toolCallId, tasks.length, runnable, resumePlan, sessionDirFor);
-
-          if (resumePlanIndex >= 0) state.pendingResumePlans.splice(resumePlanIndex, 1);
-          state.recoveryPlansByToolCallId?.delete(toolCallId);
-
-          const names: Array<string | undefined> = tasks.map(
-            (_task, index) => resumePlan?.details?.results[index]?.name,
+          const reserved = reserveSubagentBudgets(
+            ensureBudget(state),
+            toolCallId,
+            runnable.map(({ task }) => task),
+            state.currentDepth === 0 ? "main" : "subagent",
           );
+          const budgets: Array<SubagentBudget | undefined> = tasks.map(() => undefined);
+          runnable.forEach(({ index }, position) => (budgets[index] = reserved[position]));
+
+          const names: Array<string | undefined> = tasks.map(() => undefined);
           if (state.currentNamesFile) {
             const pendingAllocation = tasks
               .map((task, index) => ({ task, index }))
-              .filter(({ index }) => !cyclicTaskIndexes.has(index) && !names[index]);
+              .filter(({ index }) => !cyclicTaskIndexes.has(index));
             if (pendingAllocation.length > 0) {
               try {
                 const allocated = await allocateSubagentNames(
@@ -255,12 +206,7 @@ export function registerSubagentsTool(state: ExtensionState) {
                       agent: task.agent,
                       task: task.task,
                       budget: budgets[index],
-                      ...resolveLaunchModelSettings(
-                        agentConfig ?? {},
-                        formatModelFlag(getParentModelForSubagent(state, ctx)),
-                        preset,
-                        state.settings,
-                      ),
+                      ...resolveLaunchModelSettings(agentConfig ?? {}, parentModel, preset, state.settings),
                       tools: agentConfig?.tools,
                       sessionDir: sessionDirFor(index),
                     };
@@ -296,10 +242,9 @@ export function registerSubagentsTool(state: ExtensionState) {
                 jobSignal,
                 trackedOnUpdate,
                 makeDetails,
-                resumePlan?.details?.results,
                 sessionDirFor,
-                !!resumePlan,
-                formatModelFlag(getParentModelForSubagent(state, ctx)),
+                false,
+                parentModel,
                 topLevelBaseId,
                 {
                   jobId: toolCallId,
@@ -311,7 +256,7 @@ export function registerSubagentsTool(state: ExtensionState) {
                 },
               ),
           );
-          assertBrokerLaunchReceipts(state, admissions, cyclicTaskIndexes, resumePlan?.details?.results);
+          assertBrokerLaunchReceipts(state, admissions, cyclicTaskIndexes);
           return launchReceipt(
             tasks,
             names,

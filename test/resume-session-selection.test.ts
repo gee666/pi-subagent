@@ -59,7 +59,7 @@ test("real SDK CLI selection opens private fork context across cwd changes and r
     const before = fs.readFileSync(originalFile, "utf8");
     assert.ok(forkSessionInto(originalDir, forkDir));
     const forkFile = path.join(forkDir, "saved.jsonl");
-    const target = resolveSessionTarget(callerCwd, forkDir, true, true);
+    const target = resolveSessionTarget(callerCwd, forkDir, true);
     const args = buildPiArgs(
       agent,
       null,

@@ -262,10 +262,7 @@ test("late settlement from interrupted work cannot wake the main agent", async (
     options.push(delivery);
   };
   try {
-    f.state.pendingResumePlans = [];
-    f.state.pendingInteractiveResumePrompt = "Resuming 1 subagent...";
     f.escape();
-    assert.equal(f.state.pendingInteractiveResumePrompt, null);
     publishCompletion(f.state, makeResult(), f.state.lifecycleGeneration, undefined, undefined, epoch);
     t.mock.timers.tick(0);
     assert.deepEqual(options, [{ triggerTurn: false }]);

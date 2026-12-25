@@ -133,14 +133,14 @@ export function getNestedSubagentResults(messages: unknown): NestedSubagentResul
   }
   const changed = new Map<NestedSubagentResult, SingleResult[]>();
   const successful = new Map<string, SingleResult>();
-  const recoveryKey = (result: SingleResult, exact: boolean) =>
+  const executionKey = (result: SingleResult, exact: boolean) =>
     JSON.stringify([result.sessionDir, result.task, ...(exact ? [result.startedAt] : [])]);
   for (const msg of history) {
     if (msg.role !== "custom" || msg.customType !== "subagent_completion" || !isSubagentDetails(msg.details)) continue;
     for (const result of msg.details.results) {
       if (result.sessionDir && result.exitCode === 0 && !isResultError(result)) {
-        successful.set(recoveryKey(result, false), result);
-        successful.set(recoveryKey(result, true), result);
+        successful.set(executionKey(result, false), result);
+        successful.set(executionKey(result, true), result);
       }
     }
     const jobId = asyncJobId(msg.details);
@@ -160,14 +160,14 @@ export function getNestedSubagentResults(messages: unknown): NestedSubagentResul
       results.push({ details: msg.details, isError: Boolean(msg.isError), toolCallId: jobId ?? "" });
     }
   }
-  // A synthetic recovery has a new tool-call ID but reuses the worker session.
+  // A session saved by an older release may hold a relaunch with a new tool-call ID and the same worker session.
   // Let its later successful completion close the original unfinished slot too.
   for (const launch of launches.values()) {
     if (!asyncJobId(launch.details)) continue;
     const current = changed.get(launch) ?? launch.details.results;
     const merged = current.map((result) => {
       if (!result.sessionDir || (result.exitCode !== -1 && !isResultError(result))) return result;
-      return successful.get(recoveryKey(result, result.startedAt !== undefined)) ?? result;
+      return successful.get(executionKey(result, result.startedAt !== undefined)) ?? result;
     });
     if (changed.has(launch) || merged.some((result, index) => result !== current[index])) changed.set(launch, merged);
   }
@@ -182,8 +182,8 @@ export function getNestedSubagentResults(messages: unknown): NestedSubagentResul
     };
     launch.isError = merged.some(isResultError);
   }
-  // Replayed successful siblings can appear in more than one recovered batch.
-  // Retain their recovery refs, but account for each execution only once.
+  // Replayed successful siblings can appear in more than one relaunched batch.
+  // Retain their refs, but account for each execution only once.
   const seen = new Set<string>();
   for (const nested of results) {
     const unique = nested.details.results.filter((result) => {

@@ -70,7 +70,6 @@ export function brokerHandle(endpoint: BrokerEndpoint, token: string): RunningSu
 }
 function failed(spec: BrokerJobSpec, error: unknown): SingleResult {
   return {
-    ...(spec.initialResult ?? {}),
     agent: spec.task.agent,
     agentSource: "unknown",
     task: spec.task.task,
@@ -81,9 +80,9 @@ function failed(spec: BrokerJobSpec, error: unknown): SingleResult {
     exitCode: 130,
     messages: [],
     stderr: "",
-    usage: spec.initialResult?.usage ?? emptyUsage(),
-    toolCalls: spec.initialResult?.toolCalls ?? {},
-    completedTurns: spec.initialResult?.completedTurns ?? 0,
+    usage: emptyUsage(),
+    toolCalls: {},
+    completedTurns: 0,
     turnInProgress: false,
     liveLog: [],
     stopReason: "aborted",
@@ -116,7 +115,6 @@ async function execute(root: RootBroker, spec: BrokerJobSpec, controller: AbortC
       sessionRoot: spec.sessionRoot,
       namesFile: spec.namesFile,
       resumeSession: spec.resumeSession,
-      initialResult: spec.initialResult,
       fallbackModel: spec.fallbackModel,
       resumeSettings: spec.resumeSettings,
       intelligence: spec.task.intelligence,

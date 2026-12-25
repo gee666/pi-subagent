@@ -127,7 +127,7 @@ for (const [limit, parents] of [
           .split("\n")
           .map((line) => JSON.parse(line) as Event);
         const children = events.filter((event) => event.kind === "initial-prompt" && event.depth === 2);
-        assert.equal(children.length, parents * 2, "each child runs once, never re-submitted by restored recovery");
+        assert.equal(children.length, parents * 2, "each child runs once, never re-submitted by a restored parent");
         const completions = events.filter((event) => event.kind === "completion");
         assert.equal(completions.length, parents * 2, "every durable child result is consumed exactly once");
         assert.equal(new Set(completions.map((event) => event.details?.brokerJobId)).size, parents * 2);

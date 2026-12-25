@@ -1,5 +1,4 @@
 import type { AgentConfig } from "../agents.js";
-import { isFinishedResult } from "../resume.js";
 import type { SubagentBudget } from "../budget.js";
 import { readBrokerJob, submitBrokerJob } from "../broker/files.js";
 import { WORKER_TOKEN_ENV } from "../runner/tree-admission.js";
@@ -21,7 +20,6 @@ export interface BrokerExecution {
   signal?: AbortSignal;
   onUpdate?: (partial: ProgressUpdate) => void;
   makeDetails: ReturnType<typeof makeDetailsFactory>;
-  resumeResults?: SingleResult[];
   sessionDirs: string[];
   resumeSession: boolean;
   fallbackModel?: string;
@@ -40,14 +38,8 @@ export function assertBrokerLaunchReceipts(
   state: ExtensionState,
   admissions: Array<WorkerStatus | "completed">,
   cyclic: ReadonlySet<number>,
-  previous?: SingleResult[],
 ): void {
-  if (
-    state.currentDepth > 0 &&
-    admissions.some(
-      (status, index) => !cyclic.has(index) && status === "completed" && previous?.[index]?.exitCode !== 0,
-    )
-  )
+  if (state.currentDepth > 0 && admissions.some((status, index) => !cyclic.has(index) && status === "completed"))
     throw new Error("The root broker did not durably acknowledge every task. No launch receipt was issued.");
 }
 
@@ -67,16 +59,14 @@ export async function executeBrokerParallel(state: ExtensionState, options: Brok
     if (value !== undefined) settings[env] = value;
   }
   // Keep launch order stable: broadcast routing uses baseId + task index, even for queued siblings.
-  const live = options.tasks.map(
-    (task, index) =>
-      options.resumeResults?.[index] ??
-      startedResult(
-        task,
-        options.extras?.names?.[index],
-        options.extras?.budgets?.[index],
-        options.sessionDirs[index],
-        task.intelligence,
-      ),
+  const live = options.tasks.map((task, index) =>
+    startedResult(
+      task,
+      options.extras?.names?.[index],
+      options.extras?.budgets?.[index],
+      options.sessionDirs[index],
+      task.intelligence,
+    ),
   );
   const details = options.makeDetails(live.length === 1 ? "single" : "parallel");
   const update = (index: number, result: SingleResult) => {
@@ -85,9 +75,6 @@ export async function executeBrokerParallel(state: ExtensionState, options: Brok
     options.onUpdate?.({ content: [], details: details.live([...live]) });
   };
   const tickets = options.tasks.map((task, index) => {
-    const previous = options.resumeResults?.[index];
-    if (previous && isFinishedResult(previous))
-      return { name: previous.name ?? task.agent, promise: Promise.resolve(previous) };
     const name = options.extras?.names?.[index];
     if (!name) {
       const result: SingleResult = {
@@ -135,12 +122,11 @@ export async function executeBrokerParallel(state: ExtensionState, options: Brok
             maxDepth: state.maxDepth,
             parentAgentStack: state.ancestorAgentStack,
             preventCycles: state.preventCycles,
-            budget: options.extras?.budgets?.[index] ?? options.resumeResults?.[index]?.budget,
+            budget: options.extras?.budgets?.[index],
             sessionDir: options.sessionDirs[index],
             sessionRoot: state.currentSubagentSessionRoot,
             namesFile: state.currentNamesFile,
             resumeSession: options.resumeSession,
-            initialResult: options.resumeResults?.[index],
             fallbackModel: options.fallbackModel,
             resumeSettings: options.extras?.resumeSettings?.[index],
             intelligencePresets: state.intelligencePresets,

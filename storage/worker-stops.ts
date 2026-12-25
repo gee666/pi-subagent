@@ -33,7 +33,7 @@ export function readWorkerStops(file: string): Map<string, number> {
     filenames = fs.readdirSync(directory);
   } catch (error) {
     if (isRecord(error) && error.code === "ENOENT") return stops;
-    throw new Error(`Cannot read worker stop markers at ${directory}; automatic recovery is blocked.`);
+    throw new Error(`Cannot read worker stop markers at ${directory}.`);
   }
   for (const filename of filenames) {
     if (!filename.endsWith(".json")) continue;
@@ -49,9 +49,7 @@ export function readWorkerStops(file: string): Map<string, number> {
         throw new Error("invalid stop marker");
       for (const name of event.names) stops.set(name, Math.max(stops.get(name) ?? 0, event.at));
     } catch {
-      throw new Error(
-        `Invalid worker stop marker at ${path.join(directory, filename)}; automatic recovery is blocked.`,
-      );
+      throw new Error(`Invalid worker stop marker at ${path.join(directory, filename)}.`);
     }
   }
   return stops;

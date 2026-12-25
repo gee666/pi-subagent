@@ -16,20 +16,16 @@ export function resolveSessionTarget(
   callerCwd: string,
   sessionDir: string | undefined,
   resumeSession: boolean,
-  namedResume = false,
 ): SessionTarget {
   const target: SessionTarget = {
     cwd: path.resolve(callerCwd),
     sessionDir: sessionDir ? path.resolve(callerCwd, sessionDir) : undefined,
     sessionFile: null,
   };
-  if (!resumeSession && !namedResume) return target;
+  if (!resumeSession) return target;
   target.sessionFile = target.sessionDir ? (latestSessionFile(target.sessionDir) ?? null) : null;
-  if (!target.sessionFile) {
-    if (namedResume)
-      throw new Error(`Cannot resume named subagent: no saved session file in ${sessionDir ?? "(missing directory)"}.`);
-    return target;
-  }
+  if (!target.sessionFile)
+    throw new Error(`Cannot resume named subagent: no saved session file in ${sessionDir ?? "(missing directory)"}.`);
   // Like Pi's header scan, skip blank/malformed lines but require the first parsed entry to be a header.
   let header: unknown;
   for (const line of fs.readFileSync(target.sessionFile, "utf8").split("\n")) {

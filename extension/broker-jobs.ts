@@ -3,8 +3,7 @@ import { ackBrokerJob, listBrokerJobs, watchBrokerJob } from "../broker/files.js
 import { setBrokerJobModel, steerBrokerJob } from "../broker/commands.js";
 import type { ModelSwitch } from "../runner/options.js";
 import { WORKER_TOKEN_ENV } from "../runner/tree-admission.js";
-import { branchEntries } from "../resume.js";
-import { sessionEntryMessage } from "../storage/session-entries.js";
+import { branchEntries, sessionEntryMessage } from "../storage/session-entries.js";
 import { trackProgress } from "./progress.js";
 import {
   buildLiveSubagentDetails,
@@ -74,23 +73,21 @@ function consumedIds(ctx: SessionContext): Set<string> {
   return consumed;
 }
 
-/** Restore durable child watches before synthetic crash recovery can duplicate their launches. */
-export async function restoreBrokerJobs(state: ExtensionState, ctx: SessionContext): Promise<boolean> {
-  if (state.currentDepth === 0) return false;
+/** Reattach a parked parent to its broker-owned children after its session is restored. */
+export function restoreBrokerJobs(state: ExtensionState, ctx: SessionContext): void {
+  if (state.currentDepth === 0) return;
   const endpoint = inheritedBrokerEndpoint(),
     ownerToken = process.env[WORKER_TOKEN_ENV];
-  if (!endpoint || !ownerToken) return false;
+  if (!endpoint || !ownerToken) return;
   // A consumption marker/file ACK can precede persistence of its actual context
   // message. Completed result files remain available, so replay if that message is absent.
   const jobs = listBrokerJobs(endpoint).filter((spec) => spec.ownerToken === ownerToken);
   const consumed = consumedIds(ctx);
-  let restored = false;
   for (const spec of jobs) {
     if (consumed.has(spec.id)) {
       ackBrokerJob(endpoint, spec.id);
       continue;
     }
-    restored = true;
     const key = `broker:${spec.id}`;
     if (state.backgroundJobs.has(key)) continue;
     const generation = state.lifecycleGeneration;
@@ -130,5 +127,4 @@ export async function restoreBrokerJobs(state: ExtensionState, ctx: SessionConte
       },
     );
   }
-  return restored;
 }

@@ -83,8 +83,6 @@ export interface RunAgentOptions {
   namesFile?: string;
   /** Select and pin the most recent saved session in sessionDir instead of creating a new one. */
   resumeSession?: boolean;
-  /** Previously captured state for this same subagent, used to render resumed nested trees. */
-  initialResult?: SingleResult;
   /** Fallback model to use when the agent config does not pin one. */
   fallbackModel?: string;
   /** Original settings for a named resume. Even an empty object bypasses current presets/defaults. */

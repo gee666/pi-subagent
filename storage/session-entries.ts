@@ -1,4 +1,17 @@
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isRecord } from "./values.js";
+
+type SessionEntry = ReturnType<ExtensionContext["sessionManager"]["getEntries"]>[number];
+
+export function branchEntries(ctx: ExtensionContext): SessionEntry[] {
+  const leafId = ctx.sessionManager.getLeafId?.();
+  if (leafId) {
+    const branch = ctx.sessionManager.getBranch?.(leafId);
+    if (Array.isArray(branch)) return branch;
+  }
+  const entries = ctx.sessionManager.getEntries?.();
+  return Array.isArray(entries) ? entries : [];
+}
 
 /**
  * Return the agent message a persisted session entry contributes.

@@ -229,11 +229,6 @@ export function overrideResumeBudgets(
   }
 }
 
-/** The grants an earlier tool call reserved, in task order, without changing the ledger. */
-export function reservedSubagentBudgets(budget: SubagentBudget, callId: string): Reservation | undefined {
-  return latestState(budget).state.reservations[reservationKey(callId)];
-}
-
 function reservationKey(callId: string): string {
   return createHash("sha256").update(callId).digest("hex");
 }

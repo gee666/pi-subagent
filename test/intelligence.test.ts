@@ -13,12 +13,9 @@ import {
   createIntelligenceSchemas,
   normalizeResumes,
   validatePreparedArguments,
-  prepareRecoveryArguments,
   prepareIntelligenceArguments,
 } from "../extension/schemas.js";
 import { prepareResumeArguments } from "../types.js";
-import { sameTasks, findLatestResumableSubagentCall } from "../resume.js";
-import { assistantSubagentCall, makeCtx } from "./fixtures/resume.js";
 
 const raw = [
   { junior: { model: "org/model", provider: "custom", "reasoning-level": "high", description: "Small changes" } },
@@ -258,43 +255,4 @@ test("hidden launch choices treat null as omission; resumes still reject it", ()
   }
   process.env.PI_SUBAGENT_INTELLIGENCE = "true";
   assert.deepEqual(input, snapshot, "preparation must not mutate caller arguments");
-  const legacy = { tasks: [{ agent: "worker", task: "work", max_agents_allowed: 1, intelligence: null }] };
-  const plan = { previousToolCallId: "recover", tasks: [task] };
-  assert.deepEqual(prepareRecoveryArguments(prepareIntelligenceArguments(legacy, "tasks"), [plan]), { tasks: [task] });
-});
-
-test("recovery discovers persisted null intelligence as omission without dropping launches or batches", () => {
-  const omitted = { agent: "worker", task: "work", max_subagents_allowed: 0 };
-  const selected = { agent: "reviewer", task: "review", intelligence: "junior", max_subagents_allowed: 1 };
-  for (const recorded of [
-    [{ ...omitted, intelligence: null }],
-    [{ ...omitted, intelligence: null }, selected, { ...omitted, task: "other work" }],
-  ]) {
-    const snapshot = structuredClone(recorded);
-    const plan = findLatestResumableSubagentCall(makeCtx([assistantSubagentCall("recorded-null", recorded)]));
-    const expected = recorded.map((task) => {
-      const { intelligence, ...rest } = { intelligence: undefined, ...task };
-      return { ...rest, ...(intelligence != null ? { intelligence } : {}) };
-    });
-    assert.ok(plan, "recorded optional null must not discard the recovery plan");
-    assert.deepEqual(plan.tasks, expected);
-    assert.equal(sameTasks(plan.tasks, expected), true);
-    assert.deepEqual(recorded, snapshot, "discovery must not modify recorded arguments");
-  }
-  for (const intelligence of [7, false, {}]) {
-    const invalidTask = { ...omitted, intelligence };
-    assert.equal(
-      findLatestResumableSubagentCall(makeCtx([assistantSubagentCall("invalid", [invalidTask, selected])])),
-      null,
-    );
-  }
-});
-
-test("crash recovery preserves the choice and does not match a differently selected task", () => {
-  const tasks = [{ agent: "worker", task: "work", intelligence: "junior", max_subagents_allowed: 0 }];
-  const plan = findLatestResumableSubagentCall(makeCtx([assistantSubagentCall("chosen", tasks)]));
-  assert.deepEqual(plan?.tasks, tasks);
-  assert.equal(sameTasks(tasks, [{ ...tasks[0], intelligence: "other" }]), false);
-  assert.equal(sameTasks(tasks, [{ agent: "worker", task: "work", max_subagents_allowed: 0 }]), false);
-  assert.deepEqual(prepareRecoveryArguments({ tasks }, [plan!], presets), { tasks });
 });

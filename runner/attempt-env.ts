@@ -1,4 +1,4 @@
-import { SUBAGENT_SESSION_ROOT_ENV } from "../resume.js";
+import { SUBAGENT_SESSION_ROOT_ENV } from "../storage/session-dirs.js";
 import { SUBAGENT_NAMES_FILE_ENV } from "../names.js";
 import { SUBAGENT_BUDGET_DIR_ENV } from "../budget.js";
 import { SUBAGENT_RUN_INTELLIGENCE_ENV } from "../intelligence.js";

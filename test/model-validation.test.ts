@@ -74,7 +74,6 @@ test("launch rejects a misspelled preset model with the file to fix, and re-read
     PI_SUBAGENT_NAMES_FILE: "",
     PI_SUBAGENT_PI_COMMAND: process.execPath,
     PI_SUBAGENT_PI_ARGS_PREFIX: JSON.stringify([script]),
-    PI_SUBAGENT_DISABLE_RESUME: "true",
   };
   const previous = Object.fromEntries(Object.keys(variables).map((key) => [key, process.env[key]]));
   Object.assign(process.env, variables);

@@ -12,8 +12,8 @@ import type { RunAgentOptions } from "./options.js";
 import { buildPiArgs, resolveChildExtensionArgs, resolveLaunchModelSettings } from "./arguments.js";
 import { readOriginalSessionSettings } from "../storage/session-settings.js";
 import { updateNameRecord } from "../names.js";
-import { writePromptToTempFile, cleanupTempDir, sessionDirExists } from "./files.js";
-import { appendBoundedStderr, priorDescendantUsage, endedWithSyntheticResumeFailure } from "./result.js";
+import { writePromptToTempFile, cleanupTempDir } from "./files.js";
+import { appendBoundedStderr } from "./result.js";
 import { runAttempt } from "./attempt.js";
 import { closePausedTab } from "./worker-process.js";
 import { selectIntelligence } from "../intelligence.js";
@@ -31,7 +31,6 @@ export async function runAgentSubprocess(opts: RunAgentOptions): Promise<SingleR
     makeDetails,
     sessionDir,
     resumeSession = false,
-    initialResult,
     fallbackModel,
   } = opts;
 
@@ -58,32 +57,25 @@ export async function runAgentSubprocess(opts: RunAgentOptions): Promise<SingleR
     };
   }
 
-  const shouldContinueSession = resumeSession && (!sessionDir || sessionDirExists(sessionDir));
-
-  const initialMessageCount = initialResult?.messages?.length ?? 0;
-
   const result: SingleResult = {
     agent: agentName,
     agentSource: agent.source,
     task,
-    name: opts.subagentName ?? initialResult?.name,
-    budget: opts.budget ?? initialResult?.budget,
-    startedAt: initialResult?.startedAt ?? Date.now(),
-    lastActionAt: initialResult?.lastActionAt ?? Date.now(),
+    name: opts.subagentName,
+    budget: opts.budget,
+    startedAt: Date.now(),
+    lastActionAt: Date.now(),
     exitCode: -1,
-    messages: initialResult?.messages ? [...initialResult.messages] : [],
-    stderr: initialResult?.stderr ?? "",
-    usage: initialResult?.usage ? { ...initialResult.usage } : emptyUsage(),
-    toolCalls: initialResult?.toolCalls ? { ...initialResult.toolCalls } : {},
-    model: opts.resumeSettings?.model ?? initialResult?.model ?? agent.model,
+    messages: [],
+    stderr: "",
+    usage: emptyUsage(),
+    toolCalls: {},
+    model: opts.resumeSettings?.model ?? agent.model,
     thinking: opts.resumeSettings?.thinking,
     intelligence: opts.resumeSettings?.intelligence,
-    completedTurns: initialResult?.completedTurns ?? 0,
+    completedTurns: 0,
     turnInProgress: false,
-    liveToolExecutions: initialResult?.liveToolExecutions,
-    liveLog: initialResult?.liveLog ? [...initialResult.liveLog] : [],
-    liveNestedSubagents: initialResult?.liveNestedSubagents ? { ...initialResult.liveNestedSubagents } : undefined,
-    priorDescendantUsageSummary: priorDescendantUsage(initialResult),
+    liveLog: [],
     sessionDir,
   };
 
@@ -129,7 +121,7 @@ export async function runAgentSubprocess(opts: RunAgentOptions): Promise<SingleR
       emitUpdate();
       return result;
     }
-    const target = resolveSessionTarget(opts.cwd, sessionDir, shouldContinueSession, !!opts.resumeSettings);
+    const target = resolveSessionTarget(opts.cwd, sessionDir, resumeSession);
     // Approval is scoped to the caller's project, never transferable to a saved project's cwd.
     const projectTrusted = target.cwd === path.resolve(opts.cwd) && opts.projectTrusted === true;
     let childOpts = { ...opts, cwd: target.cwd, sessionDir: target.sessionDir, projectTrusted };
@@ -155,7 +147,7 @@ export async function runAgentSubprocess(opts: RunAgentOptions): Promise<SingleR
       promptTmpPath,
       task,
       target.sessionDir,
-      shouldContinueSession,
+      resumeSession,
       fallbackModel,
       opts.rawPrompt === true,
       selection,
@@ -181,7 +173,7 @@ export async function runAgentSubprocess(opts: RunAgentOptions): Promise<SingleR
     let exitCode = -1,
       parkedOnce = false,
       startupRetry = 0,
-      attemptMessageCount = initialMessageCount;
+      attemptMessageCount = 0;
 
     for (let attempt = 0; ; attempt++) {
       startupTimedOut = false;
@@ -203,7 +195,7 @@ export async function runAgentSubprocess(opts: RunAgentOptions): Promise<SingleR
         result.idle = true;
         result.exitCode = -1;
         emitUpdate();
-        const saved = resolveSessionTarget(opts.cwd, result.sessionDir, true, true);
+        const saved = resolveSessionTarget(opts.cwd, result.sessionDir, true);
         if (!saved.sessionFile) throw new Error("Cannot resume parked parent: no saved session file.");
         const continuation = buildPiArgs(
           agent,
@@ -264,18 +256,11 @@ export async function runAgentSubprocess(opts: RunAgentOptions): Promise<SingleR
       if (!result.stderr.trim()) result.stderr = "Subagent was aborted.";
     }
 
-    if (result.exitCode === 0 && shouldContinueSession && result.messages.length <= initialMessageCount) {
+    if (result.exitCode === 0 && resumeSession && result.messages.length === 0) {
       result.exitCode = 1;
       result.stopReason = "error";
       result.errorMessage =
         "Subagent resume made no progress: resumed subprocess exited without producing any new messages.";
-      if (!result.stderr.trim()) result.stderr = result.errorMessage;
-    }
-
-    if (result.exitCode === 0 && endedWithSyntheticResumeFailure(result.messages)) {
-      result.exitCode = 1;
-      result.stopReason = "error";
-      result.errorMessage = "Subagent resume failed before the real model continued.";
       if (!result.stderr.trim()) result.stderr = result.errorMessage;
     }
 

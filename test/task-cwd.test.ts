@@ -8,7 +8,6 @@ import type { DetailsFactory } from "../runner/options.js";
 import { buildSubagentDetails } from "../types.js";
 import { createIntelligenceSchemas, validatePreparedArguments } from "../extension/schemas.js";
 import { resolveTaskCwd } from "../extension/task-cwd.js";
-import { sameTasks } from "../resume.js";
 
 const agent = { name: "worker", description: "test", systemPrompt: "", source: "builtin" as const, filePath: "" };
 // Replies with the directory the child process was started in.
@@ -74,7 +73,6 @@ test("a task cwd starts its worker in that directory while siblings keep the def
       undefined,
       details,
       undefined,
-      undefined,
       false,
       undefined,
       undefined,
@@ -89,10 +87,4 @@ test("a task cwd starts its worker in that directory while siblings keep the def
   } finally {
     fs.rmSync(other, { recursive: true, force: true });
   }
-});
-
-test("crash recovery matches a launch only with the same task cwd", () => {
-  const base = { agent: "worker", task: "work", max_subagents_allowed: 0 };
-  assert.equal(sameTasks([{ ...base, cwd: "../client" }], [{ ...base, cwd: "../client" }]), true);
-  assert.equal(sameTasks([{ ...base, cwd: "../client" }], [base]), false);
 });

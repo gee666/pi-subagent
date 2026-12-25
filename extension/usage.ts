@@ -1,7 +1,6 @@
 import * as fs from "node:fs";
 import { sessionEntryMessage } from "../storage/session-entries.js";
 import { findPersistedNamesIdentity } from "../names.js";
-import { RESUME_PROVIDER } from "../shared.js";
 import { formatCombinedUsageStatusLine } from "../tree.js";
 import {
   type SubagentDetails,
@@ -293,7 +292,7 @@ export function collectCombinedUsageStatusLine(
         (msg.role === "custom" && msg.customType === "subagent_completion")
       )
         nestedMessages.push(msg);
-      if (msg.role === "assistant" && msg.provider !== RESUME_PROVIDER) {
+      if (msg.role === "assistant" && msg.model !== "synthetic-tool-call") {
         addRawUsage(msg.usage, Boolean(msg.usage));
       }
       // Delegated cost comes only from durable details, never also msg.usage.

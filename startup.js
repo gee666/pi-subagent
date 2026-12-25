@@ -219,13 +219,13 @@ function getNestedSubagentResults(messages) {
   }
   const changed = /* @__PURE__ */ new Map();
   const successful = /* @__PURE__ */ new Map();
-  const recoveryKey = (result, exact) => JSON.stringify([result.sessionDir, result.task, ...exact ? [result.startedAt] : []]);
+  const executionKey = (result, exact) => JSON.stringify([result.sessionDir, result.task, ...exact ? [result.startedAt] : []]);
   for (const msg of history) {
     if (msg.role !== "custom" || msg.customType !== "subagent_completion" || !isSubagentDetails(msg.details)) continue;
     for (const result of msg.details.results) {
       if (result.sessionDir && result.exitCode === 0 && !isResultError(result)) {
-        successful.set(recoveryKey(result, false), result);
-        successful.set(recoveryKey(result, true), result);
+        successful.set(executionKey(result, false), result);
+        successful.set(executionKey(result, true), result);
       }
     }
     const jobId = asyncJobId(msg.details);
@@ -244,7 +244,7 @@ function getNestedSubagentResults(messages) {
     const current = changed.get(launch) ?? launch.details.results;
     const merged = current.map((result) => {
       if (!result.sessionDir || result.exitCode !== -1 && !isResultError(result)) return result;
-      return successful.get(recoveryKey(result, result.startedAt !== void 0)) ?? result;
+      return successful.get(executionKey(result, result.startedAt !== void 0)) ?? result;
     });
     if (changed.has(launch) || merged.some((result, index) => result !== current[index])) changed.set(launch, merged);
   }
@@ -414,8 +414,8 @@ function buildUsageTreeNode(result) {
   const ownToolCalls = result.toolCalls ?? extractToolCalls(messages);
   const aggregatedUsage = emptyUsage();
   addUsage(aggregatedUsage, ownUsage);
-  const priorDescendantUsage2 = usageSummaryToUsageStats(result.priorDescendantUsageSummary);
-  if (priorDescendantUsage2) addUsage(aggregatedUsage, priorDescendantUsage2);
+  const priorDescendantUsage = usageSummaryToUsageStats(result.priorDescendantUsageSummary);
+  if (priorDescendantUsage) addUsage(aggregatedUsage, priorDescendantUsage);
   for (const child of children) addUsage(aggregatedUsage, child.aggregatedUsage);
   const aggregatedToolCalls = { ...ownToolCalls };
   for (const child of children) mergeToolCalls(aggregatedToolCalls, child.aggregatedToolCalls);
@@ -612,7 +612,7 @@ function processWorkerEvent(event, result) {
         result.usage.cost += numberOrZero(isRecord(usage2.cost) ? usage2.cost.total : void 0);
         result.usage.contextTokens = numberOrZero(usage2.totalTokens);
       }
-      if (typeof msg.model === "string" && msg.model && msg.model !== "synthetic-tool-call") result.model = msg.model;
+      if (typeof msg.model === "string" && msg.model) result.model = msg.model;
       if (typeof msg.stopReason === "string" && msg.stopReason) {
         result.stopReason = msg.stopReason;
         result.errorMessage = typeof msg.errorMessage === "string" && msg.errorMessage ? msg.errorMessage : void 0;
@@ -674,7 +674,7 @@ function channelPath(value) {
 function openWorkerChannel(onLine, ready, fail) {
   const key = randomBytes(32).toString("hex");
   const name = `pi-${randomUUID()}`;
-  const path34 = process.platform === "win32" ? `\\\\.\\pipe\\${name}` : process.platform === "linux" ? "@" + name : join(Buffer.byteLength(tmpdir()) > 60 ? "/tmp" : tmpdir(), name);
+  const path33 = process.platform === "win32" ? `\\\\.\\pipe\\${name}` : process.platform === "linux" ? "@" + name : join(Buffer.byteLength(tmpdir()) > 60 ? "/tmp" : tmpdir(), name);
   let worker;
   const clients = /* @__PURE__ */ new Set();
   const pending2 = [];
@@ -706,9 +706,9 @@ function openWorkerChannel(onLine, ready, fail) {
     socket.on("close", () => clients.delete(socket));
   });
   server.on("error", fail);
-  server.listen(channelPath(path34));
+  server.listen(channelPath(path33));
   return {
-    env: { PI_SUBAGENT_CHANNEL: path34, PI_SUBAGENT_KEY: key },
+    env: { PI_SUBAGENT_CHANNEL: path33, PI_SUBAGENT_KEY: key },
     send(command) {
       const line = JSON.stringify(command) + "\n";
       if (!worker) pending2.push(line);
@@ -876,8 +876,8 @@ function parseBroadcastSelection(input, available) {
     errors
   };
 }
-function encodeNestedBroadcast(message, path34) {
-  return `${BROADCAST_STEER_PREFIX}${JSON.stringify({ path: path34, message })}`;
+function encodeNestedBroadcast(message, path33) {
+  return `${BROADCAST_STEER_PREFIX}${JSON.stringify({ path: path33, message })}`;
 }
 function decodeNestedBroadcast(text) {
   if (!text.startsWith(BROADCAST_STEER_PREFIX)) return null;
@@ -1071,7 +1071,6 @@ var SETTING_DEFINITIONS = [
   ["limits", "concurrency", "PI_SUBAGENT_MAX_CONCURRENCY", "integer"],
   ["delegation", "depth", "PI_SUBAGENT_MAX_DEPTH", "integer"],
   ["delegation", "preventCycles", "PI_SUBAGENT_PREVENT_CYCLES", "boolean"],
-  ["resume", "disableAuto", "PI_SUBAGENT_DISABLE_RESUME", "boolean"],
   ["models", "intelligence", "PI_SUBAGENT_INTELLIGENCE", "boolean"],
   ["models", "fallback", "PI_SUBAGENT_FALLBACK_MODEL", "string"],
   ["runner", "shellfox", "PI_SUBAGENT_SHELLFOX", "shellfox"],
@@ -1437,9 +1436,6 @@ function overrideResumeBudgets(caller, updates, audience = "subagent") {
     }
   }
 }
-function reservedSubagentBudgets(budget, callId) {
-  return latestState(budget).state.reservations[reservationKey(callId)];
-}
 function reservationKey(callId) {
   return createHash2("sha256").update(callId).digest("hex");
 }
@@ -1662,8 +1658,6 @@ var DEFAULT_MAX_CONCURRENCY = 8;
 var PARALLEL_HEARTBEAT_MS = 1e3;
 var SUBAGENT_MAX_TASKS_PER_CALL_ENV = "PI_SUBAGENT_MAX_TASKS_PER_CALL";
 var SUBAGENT_MAX_CONCURRENCY_ENV = "PI_SUBAGENT_MAX_CONCURRENCY";
-var RESUME_PROVIDER = "pi-subagent-resume";
-var RESUME_MODEL_ID = "synthetic-tool-call";
 function parseBoolean(raw) {
   if (typeof raw === "boolean") return raw;
   if (typeof raw !== "string") return null;
@@ -1874,13 +1868,6 @@ function isRpcMode(argv) {
   }
   return false;
 }
-function hasCliInitialPrompt(argv) {
-  for (let i = 2; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === "-p" || arg === "--print") return true;
-  }
-  return false;
-}
 var EXTERNAL_AGENT_TOOLS = [MESSAGE_AGENT_TOOL_NAME, DISCOVER_EXTERNAL_AGENTS_TOOL_NAME];
 function isToolAvailable(state, tool) {
   if (state.currentDepth === 0 && EXTERNAL_AGENT_TOOLS.includes(tool)) return !state.disabled;
@@ -2007,671 +1994,6 @@ function loadPiSubagentsConfig(cwd, includeProject = false, overrides) {
 // extension/schemas.ts
 import { Value } from "@sinclair/typebox/value";
 import { Type } from "@sinclair/typebox";
-
-// resume.ts
-import * as path10 from "node:path";
-
-// storage/names-identity.ts
-import * as fs5 from "node:fs";
-import * as path6 from "node:path";
-var SUBAGENT_NAMES_FILE_ENV = "PI_SUBAGENT_NAMES_FILE";
-var SUBAGENT_NAMES_CUSTOM_TYPE = "pi-subagent-names";
-function registryHasAgents(file) {
-  try {
-    const parsed = JSON.parse(fs5.readFileSync(file, "utf8"));
-    return isRecord2(parsed) && isRecord2(parsed.agents) && Object.keys(parsed.agents).length > 0;
-  } catch {
-    return false;
-  }
-}
-function findPersistedNamesIdentity(entries) {
-  if (!Array.isArray(entries)) return void 0;
-  const candidates = [];
-  for (const entry of entries) {
-    if (!isRecord2(entry) || entry.type !== "custom" || entry.customType !== SUBAGENT_NAMES_CUSTOM_TYPE) continue;
-    const data = entry.data;
-    if (isRecord2(data) && typeof data.namesFile === "string" && typeof data.ownerId === "string") {
-      candidates.push({ namesFile: data.namesFile, ownerId: data.ownerId });
-    }
-  }
-  if (candidates.length === 0) return void 0;
-  if (candidates.length === 1) return candidates[0];
-  const reversed = [...candidates].reverse();
-  return reversed.find((candidate) => registryHasAgents(candidate.namesFile)) ?? reversed.find((candidate) => {
-    try {
-      return fs5.existsSync(candidate.namesFile);
-    } catch {
-      return false;
-    }
-  }) ?? reversed[0];
-}
-function readSessionHeader(sessionFilePath) {
-  try {
-    const fd = fs5.openSync(sessionFilePath, "r");
-    try {
-      const buf = Buffer.alloc(64 * 1024);
-      const bytes = fs5.readSync(fd, buf, 0, buf.length, 0);
-      const firstLine = buf.toString("utf8", 0, bytes).split("\n")[0];
-      const parsed = JSON.parse(firstLine);
-      return isRecord2(parsed) && parsed.type === "session" ? parsed : void 0;
-    } finally {
-      fs5.closeSync(fd);
-    }
-  } catch {
-    return void 0;
-  }
-}
-var ANCESTOR_WALK_LIMIT = 20;
-function findAncestorNamesFile(sessionRoot, currentSessionId, currentHeader) {
-  let id = currentSessionId;
-  let header = isRecord2(currentHeader) ? currentHeader : void 0;
-  for (let depth = 0; depth < ANCESTOR_WALK_LIMIT && id; depth++) {
-    const candidate = path6.join(sessionRoot, sanitizePathComponent(id), "subagent-names.json");
-    try {
-      if (fs5.existsSync(candidate)) return { namesFile: candidate, ownerId: id };
-    } catch {
-    }
-    const parentPath = header?.parentSession;
-    if (typeof parentPath !== "string" || parentPath.length === 0) return void 0;
-    header = readSessionHeader(parentPath);
-    id = typeof header?.id === "string" ? header.id : void 0;
-  }
-  return void 0;
-}
-var INHERITED_NAMES_FILE = process.env[SUBAGENT_NAMES_FILE_ENV];
-function getInheritedNamesFile() {
-  return INHERITED_NAMES_FILE;
-}
-function getNamesFilePath(sessionRoot, topLevelSessionId, inherited = INHERITED_NAMES_FILE) {
-  if (inherited) return inherited;
-  return path6.join(sessionRoot, sanitizePathComponent(topLevelSessionId), "subagent-names.json");
-}
-
-// storage/names-registry.ts
-import * as fs8 from "node:fs";
-import * as path9 from "node:path";
-
-// storage/names-lock.ts
-import * as fs6 from "node:fs";
-import * as path7 from "node:path";
-var LOCK_RETRY_INTERVAL_MS = 25;
-var LOCK_TIMEOUT_MS = 5e3;
-var LOCK_STALE_MS = 15e3;
-function lockDirFor(file) {
-  return `${file}.lock`;
-}
-async function sleep(ms) {
-  return new Promise((resolve13) => setTimeout(resolve13, ms));
-}
-async function acquireNamesLock(file) {
-  const lockDir = lockDirFor(file);
-  fs6.mkdirSync(path7.dirname(lockDir), { recursive: true });
-  const deadline = Date.now() + LOCK_TIMEOUT_MS;
-  while (true) {
-    try {
-      fs6.mkdirSync(lockDir);
-      return () => {
-        try {
-          fs6.rmdirSync(lockDir);
-        } catch {
-        }
-      };
-    } catch (err) {
-      if (!isRecord2(err) || err.code !== "EEXIST") {
-        throw new Error(
-          `Cannot create subagent name registry lock ${lockDir}: ${err instanceof Error ? err.message : err}`
-        );
-      }
-    }
-    try {
-      const stat = fs6.statSync(lockDir);
-      if (Date.now() - stat.mtimeMs > LOCK_STALE_MS) {
-        const graveyard = `${lockDir}.stale-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-        try {
-          fs6.renameSync(lockDir, graveyard);
-          const stolen = fs6.statSync(graveyard);
-          if (Date.now() - stolen.mtimeMs > LOCK_STALE_MS) {
-            fs6.rmSync(graveyard, { recursive: true, force: true });
-          } else {
-            try {
-              fs6.renameSync(graveyard, lockDir);
-            } catch {
-              fs6.rmSync(graveyard, { recursive: true, force: true });
-            }
-          }
-        } catch {
-        }
-      }
-    } catch {
-    }
-    if (Date.now() > deadline) {
-      throw new Error(`Timed out waiting for subagent name registry lock: ${lockDir}`);
-    }
-    await sleep(LOCK_RETRY_INTERVAL_MS);
-  }
-}
-
-// storage/name-records.ts
-function emptyNamesRegistry() {
-  return { version: 1, counters: {}, agents: {} };
-}
-
-// storage/worker-stops.ts
-import * as fs7 from "node:fs";
-import { randomUUID as randomUUID3 } from "node:crypto";
-import * as path8 from "node:path";
-function persistWorkerStops(file, names, at = Date.now()) {
-  if (!file || !names.length) return;
-  const directory = `${file}.stops`;
-  fs7.mkdirSync(directory, { recursive: true, mode: 448 });
-  const id = `${at}-${randomUUID3()}`;
-  const candidate = path8.join(directory, `${id}.tmp`);
-  const destination = path8.join(directory, `${id}.json`);
-  const fd = fs7.openSync(candidate, "wx", 384);
-  try {
-    try {
-      fs7.writeFileSync(fd, JSON.stringify({ names: [...new Set(names)], at }));
-      fs7.fsyncSync(fd);
-    } finally {
-      fs7.closeSync(fd);
-    }
-    fs7.renameSync(candidate, destination);
-  } finally {
-    fs7.rmSync(candidate, { force: true });
-  }
-}
-function readWorkerStops(file) {
-  const stops = /* @__PURE__ */ new Map();
-  const directory = `${file}.stops`;
-  let filenames;
-  try {
-    filenames = fs7.readdirSync(directory);
-  } catch (error) {
-    if (isRecord2(error) && error.code === "ENOENT") return stops;
-    throw new Error(`Cannot read worker stop markers at ${directory}; automatic recovery is blocked.`);
-  }
-  for (const filename of filenames) {
-    if (!filename.endsWith(".json")) continue;
-    try {
-      const event = JSON.parse(fs7.readFileSync(path8.join(directory, filename), "utf8"));
-      if (!isRecord2(event) || typeof event.at !== "number" || !Number.isFinite(event.at) || !Array.isArray(event.names) || !event.names.every((name) => typeof name === "string"))
-        throw new Error("invalid stop marker");
-      for (const name of event.names) stops.set(name, Math.max(stops.get(name) ?? 0, event.at));
-    } catch {
-      throw new Error(
-        `Invalid worker stop marker at ${path8.join(directory, filename)}; automatic recovery is blocked.`
-      );
-    }
-  }
-  return stops;
-}
-
-// storage/names-registry.ts
-function isNameRecord(value) {
-  if (!isRecord2(value)) return false;
-  const strings2 = ["name", "agent", "task", "ownerSessionId", "sessionDir"];
-  if (!strings2.every((key) => typeof value[key] === "string") || typeof value.createdAt !== "number") return false;
-  if (!isRecord2(value.forks) || !Object.values(value.forks).every(
-    (fork) => isRecord2(fork) && typeof fork.sessionDir === "string" && typeof fork.createdAt === "number"
-  ))
-    return false;
-  if (value.activeResumes !== void 0 && (!isRecord2(value.activeResumes) || !Object.values(value.activeResumes).every(
-    (marker) => isRecord2(marker) && typeof marker.pid === "number" && typeof marker.at === "number"
-  )))
-    return false;
-  if (value.stoppedAt !== void 0 && (typeof value.stoppedAt !== "number" || !Number.isFinite(value.stoppedAt)))
-    return false;
-  if (value.budget !== void 0 && (!isRecord2(value.budget) || typeof value.budget.directory !== "string"))
-    return false;
-  if (value.tools !== void 0 && (!Array.isArray(value.tools) || !value.tools.every((tool) => typeof tool === "string")))
-    return false;
-  return ["model", "thinking", "intelligence", "lastResumePrompt"].every(
-    (key) => value[key] === void 0 || typeof value[key] === "string"
-  );
-}
-function isNamesRegistry(value) {
-  return isRecord2(value) && value.version === 1 && isRecord2(value.counters) && Object.values(value.counters).every((count) => typeof count === "number") && isRecord2(value.agents) && Object.values(value.agents).every(isNameRecord);
-}
-function readNamesRegistry(file) {
-  let raw;
-  try {
-    raw = fs8.readFileSync(file, "utf8");
-  } catch {
-    return emptyNamesRegistry();
-  }
-  const stops = readWorkerStops(file);
-  try {
-    const parsed = JSON.parse(raw);
-    if (isNamesRegistry(parsed)) {
-      for (const record4 of Object.values(parsed.agents)) {
-        const at = stops.get(record4.name);
-        if (at !== void 0) record4.stoppedAt = Math.max(record4.stoppedAt ?? 0, at);
-      }
-      return parsed;
-    }
-  } catch {
-  }
-  try {
-    const backup = `${file}.corrupt-${Date.now().toString(36)}`;
-    fs8.copyFileSync(file, backup);
-    console.warn(`[pi-subagent] Subagent name registry was corrupt; backed it up to ${backup} and starting fresh.`);
-  } catch {
-    console.warn("[pi-subagent] Subagent name registry was corrupt and could not be backed up; starting fresh.");
-  }
-  return emptyNamesRegistry();
-}
-function writeNamesRegistry(file, registry) {
-  fs8.mkdirSync(path9.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
-  fs8.writeFileSync(tmp, JSON.stringify(registry, null, 2), "utf8");
-  fs8.renameSync(tmp, file);
-}
-async function updateNamesRegistry(file, fn) {
-  const release2 = await acquireNamesLock(file);
-  try {
-    const registry = readNamesRegistry(file);
-    const result = fn(registry);
-    writeNamesRegistry(file, registry);
-    return result;
-  } finally {
-    release2();
-  }
-}
-
-// storage/stopped-workers.ts
-async function markStoppedNames(file, names, at = Date.now()) {
-  persistWorkerStops(file, names, at);
-}
-function excludeStoppedWorkers(plans, entries, calls) {
-  const stops = /* @__PURE__ */ new Map();
-  entries.forEach((entry, order) => {
-    if (entry.type !== "message") return;
-    const message = entry.message;
-    if (message.role !== "toolResult" || message.toolName !== "stop_subagent" || !isRecord2(message.details)) return;
-    const stoppedNames = message.details.stoppedNames;
-    if (Array.isArray(stoppedNames)) {
-      for (const name of stoppedNames) if (typeof name === "string") stops.set(name, order);
-    }
-    const statuses = message.details.statuses;
-    if (!Array.isArray(statuses)) return;
-    for (const status of statuses) {
-      if (isRecord2(status) && typeof status.name === "string" && ["stopped", "canceled"].includes(String(status.status)))
-        stops.set(status.name, order);
-    }
-  });
-  const file = findPersistedNamesIdentity(entries)?.namesFile ?? getInheritedNamesFile();
-  const records = file ? readNamesRegistry(file).agents : {};
-  const persisted = file ? readWorkerStops(file) : /* @__PURE__ */ new Map();
-  if (!stops.size && !persisted.size && !Object.values(records).some((record4) => record4.stoppedAt !== void 0))
-    return plans;
-  return plans.flatMap((plan) => {
-    const order = calls.get(plan.previousToolCallId)?.order ?? Infinity;
-    const keep = plan.tasks.map((_task, index) => {
-      const result = plan.details?.results[index];
-      const name = result?.name;
-      if (!name) return true;
-      if ((stops.get(name) ?? -1) > order) return false;
-      const stoppedAt = persisted.get(name) ?? records[name]?.stoppedAt;
-      return stoppedAt === void 0 || (result?.startedAt ?? records[name]?.createdAt ?? 0) > stoppedAt;
-    });
-    if (keep.every(Boolean)) return [plan];
-    if (!keep.some(Boolean)) return [];
-    return [
-      {
-        ...plan,
-        tasks: plan.tasks.filter((_task, index) => keep[index]),
-        taskIndexes: (plan.taskIndexes ?? plan.tasks.map((_task, index) => index)).filter(
-          (_slot, index) => keep[index]
-        ),
-        details: plan.details ? { ...plan.details, results: plan.details.results.filter((_result, index) => keep[index]) } : void 0
-      }
-    ];
-  });
-}
-
-// resume.ts
-import { getAgentDir as getAgentDir3 } from "@earendil-works/pi-coding-agent";
-
-// resume-tail.ts
-function getMessageText(message) {
-  const content = isRecord2(message) ? message.content : void 0;
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content.map((part) => isRecord2(part) && part.type === "text" && typeof part.text === "string" ? part.text : "").join("");
-}
-function messageHasToolCall(message) {
-  return isRecord2(message) && Array.isArray(message.content) && message.content.some((part) => isRecord2(part) && part.type === "toolCall");
-}
-function isIgnorableTrailingAbortMessage(entry) {
-  if (!isRecord2(entry) || entry.type !== "message") return true;
-  const message = entry.message;
-  if (!isRecord2(message)) return true;
-  return message.role === "assistant" && (message.stopReason === "aborted" || message.stopReason === "error") && getMessageText(message).trim().length === 0 && !messageHasToolCall(message);
-}
-function isResumePromptEntry(entry) {
-  if (!isRecord2(entry) || entry.type !== "message") return false;
-  const message = entry.message;
-  if (!isRecord2(message) || message.role !== "user") return false;
-  return /^Resuming \d+ subagents\.\.\.$/.test(getMessageText(message).trim());
-}
-function isSyntheticResumeModelChange(entry) {
-  return isRecord2(entry) && entry.type === "model_change" && entry.provider === RESUME_PROVIDER;
-}
-function isFailedResumeAttemptTail(entries, start2) {
-  let sawSyntheticModel = false;
-  let sawResumePrompt = false;
-  let sawFailure = false;
-  for (let i = start2; i < entries.length; i++) {
-    const entry = entries[i];
-    if (isSyntheticResumeModelChange(entry)) {
-      sawSyntheticModel = true;
-      continue;
-    }
-    if (entry?.type === "thinking_level_change") continue;
-    if (isResumePromptEntry(entry)) {
-      if (!sawSyntheticModel) return false;
-      sawResumePrompt = true;
-      continue;
-    }
-    if (isIgnorableTrailingAbortMessage(entry)) {
-      if (entry?.type === "message" && sawResumePrompt) sawFailure = true;
-      continue;
-    }
-    return false;
-  }
-  return sawSyntheticModel && sawResumePrompt && sawFailure;
-}
-function hasOnlyIgnorableTrailingEntries(entries, activityOrder) {
-  const start2 = activityOrder + 1;
-  for (let i = start2; i < entries.length; i++) {
-    if (!isIgnorableTrailingAbortMessage(entries[i])) return isFailedResumeAttemptTail(entries, start2);
-  }
-  return true;
-}
-
-// storage/session-entries.ts
-function sessionEntryMessage(entry) {
-  if (!isRecord2(entry)) return void 0;
-  if (entry.type === "message") return isRecord2(entry.message) ? entry.message : void 0;
-  if (entry.type !== "custom_message" || typeof entry.customType !== "string") return void 0;
-  const timestamp = typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : entry.timestamp;
-  return {
-    role: "custom",
-    customType: entry.customType,
-    content: entry.content ?? [],
-    display: entry.display,
-    details: entry.details,
-    timestamp
-  };
-}
-function sessionEntryMessages(entries) {
-  return entries.flatMap((entry) => {
-    const message = sessionEntryMessage(entry);
-    return message ? [message] : [];
-  });
-}
-
-// resume-slots.ts
-function workerKeys(result) {
-  const keys = [];
-  if (result.sessionDir) keys.push(`dir:${result.sessionDir}`);
-  if (result.name) keys.push(`name:${result.name}`);
-  return keys;
-}
-var jobKey = (jobId, index) => JSON.stringify([jobId, index]);
-function findPendingAsyncPlans(entries, launches) {
-  const slots = [];
-  const byKey = /* @__PURE__ */ new Map();
-  const byJob = /* @__PURE__ */ new Map();
-  for (const launch of launches) {
-    launch.details.results.forEach((result, index) => {
-      const keys = workerKeys(result);
-      let slot = keys.map((key) => byKey.get(key)).find((candidate) => candidate !== void 0);
-      if (slot) {
-        Object.assign(slot, { result, order: launch.order, jobId: launch.toolCallId, jobIndex: index });
-      } else if (launch.tasks[index]) {
-        slot = { launch, index, result, order: launch.order, jobId: launch.toolCallId, jobIndex: index };
-        slots.push(slot);
-      } else return;
-      for (const key of keys) byKey.set(key, slot);
-      byJob.set(jobKey(launch.toolCallId, index), slot);
-    });
-  }
-  entries.forEach((entry, order) => {
-    const message = sessionEntryMessage(entry);
-    if (message?.role !== "custom" || message.customType !== SUBAGENT_COMPLETION_TYPE) return;
-    if (!isSubagentDetails(message.details)) return;
-    const jobId = asyncJobId(message.details);
-    const taskIndex = Reflect.get(message.details, "asyncTaskIndex");
-    const launched = byJob.get(jobKey(jobId, taskIndex));
-    for (const result of message.details.results) {
-      if (launched) {
-        if (launched.jobId === jobId && launched.jobIndex === taskIndex) launched.result = result;
-        continue;
-      }
-      const slot = workerKeys(result).map((key) => byKey.get(key)).find((candidate) => candidate !== void 0);
-      if (slot && order > slot.order) slot.result = result;
-    }
-  });
-  const plans = /* @__PURE__ */ new Map();
-  for (const slot of slots) {
-    if (slot.result.exitCode !== -1) continue;
-    const plan = plans.get(slot.launch) ?? { tasks: [], taskIndexes: [], results: [] };
-    plans.set(slot.launch, plan);
-    plan.tasks.push(slot.launch.tasks[slot.index]);
-    plan.taskIndexes.push(slot.index);
-    plan.results.push(slot.result);
-  }
-  return [...plans].map(([launch, { tasks, taskIndexes, results }]) => ({
-    previousToolCallId: launch.toolCallId,
-    tasks,
-    taskIndexes,
-    details: { ...launch.details, results }
-  }));
-}
-
-// ui/value.ts
-import * as os2 from "node:os";
-function asRecord(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
-}
-function finiteNumber(value) {
-  return typeof value === "number" && Number.isFinite(value) ? value : 0;
-}
-function stringValue(value, fallback = "") {
-  return typeof value === "string" ? value : fallback;
-}
-function shortenPath(value) {
-  const home = os2.homedir();
-  return value.startsWith(home) ? `~${value.slice(home.length)}` : value;
-}
-
-// ui/agent-label.ts
-function formatSubagentLabel(identity2) {
-  const name = stringValue(identity2.name);
-  const agent = stringValue(identity2.agent);
-  const intelligence = stringValue(identity2.intelligence);
-  const qualifier = [intelligence ? displayIntelligence(intelligence) : "", agent].filter(Boolean).join("/");
-  return name ? `${name}${qualifier ? ` (${qualifier})` : ""}` : qualifier || "subagent";
-}
-
-// resume.ts
-var SUBAGENT_RESUME_DISABLE_ENV = "PI_SUBAGENT_DISABLE_RESUME";
-var SUBAGENT_SESSION_ROOT_ENV = "PI_SUBAGENT_SESSION_ROOT";
-function getTaskBranchSize(task) {
-  if (task.max_agents_allowed !== void 0) return task.max_agents_allowed;
-  if (task.max_agents_in_branch !== void 0) return task.max_agents_in_branch;
-  if (task.max_subagents_allowed === void 0) return void 0;
-  return isBudgetAmount(task.max_subagents_allowed) ? task.max_subagents_allowed + 1 : NaN;
-}
-var parseBooleanEnv = parseBoolean;
-function getDefaultSubagentSessionRoot(ctx) {
-  const inheritedRoot = process.env[SUBAGENT_SESSION_ROOT_ENV];
-  if (inheritedRoot) return inheritedRoot;
-  const mainSessionDir = ctx.sessionManager.getSessionDir?.();
-  if (typeof mainSessionDir === "string" && mainSessionDir.length > 0) {
-    return path10.join(mainSessionDir, "subagents");
-  }
-  return path10.join(getAgentDir3(), "sessions", "subagents");
-}
-function buildSubagentSessionDir(root, parentSessionId, toolCallId, index) {
-  const safeParent = sanitizePathComponent(parentSessionId);
-  const safeTool = sanitizePathComponent(toolCallId);
-  return path10.join(root, safeParent, safeTool, String(index));
-}
-function branchEntries(ctx) {
-  const leafId = ctx.sessionManager.getLeafId?.();
-  if (leafId) {
-    const branch = ctx.sessionManager.getBranch?.(leafId);
-    if (Array.isArray(branch)) return branch;
-  }
-  const entries = ctx.sessionManager.getEntries?.();
-  return Array.isArray(entries) ? entries : [];
-}
-function getSubagentToolCalls(message) {
-  if (!isRecord2(message) || message.role !== "assistant" || !Array.isArray(message.content)) return [];
-  const calls = [];
-  for (const part of message.content) {
-    if (!isRecord2(part) || part.type !== "toolCall" || !isSubagentLaunchToolName(part.name)) continue;
-    const id = typeof part.id === "string" ? part.id : typeof part.toolCallId === "string" ? part.toolCallId : void 0;
-    if (id) calls.push({ id, args: part.arguments });
-  }
-  return calls;
-}
-function normalizeTasks(args) {
-  const rawTasks = isRecord2(args) ? args.tasks : void 0;
-  if (!Array.isArray(rawTasks) || rawTasks.length === 0) return null;
-  const tasks = [];
-  for (const task of rawTasks) {
-    if (!isRecord2(task) || task.agent !== void 0 && typeof task.agent !== "string" || typeof task.task !== "string")
-      return null;
-    const agent = task.agent ?? DEFAULT_AGENT.name;
-    const intelligence = task.intelligence ?? void 0;
-    if (intelligence !== void 0 && typeof intelligence !== "string") return null;
-    if (task.cwd !== void 0 && typeof task.cwd !== "string") return null;
-    const normalized = {
-      agent,
-      task: task.task,
-      intelligence
-    };
-    for (const field of ["max_agents_allowed", "max_agents_in_branch", "max_subagents_allowed"]) {
-      if (task[field] !== void 0) normalized[field] = typeof task[field] === "number" ? task[field] : NaN;
-    }
-    const size = getTaskBranchSize(normalized);
-    tasks.push({
-      agent,
-      task: task.task,
-      ...normalized.intelligence !== void 0 ? { intelligence: normalized.intelligence } : {},
-      ...task.cwd !== void 0 ? { cwd: task.cwd } : {},
-      ...size !== void 0 ? { max_subagents_allowed: size - 1 } : {}
-    });
-  }
-  return tasks;
-}
-function isPiAbortedToolResult(message) {
-  const content = message.content;
-  return message.isError === true && Array.isArray(content) && content.length === 1 && isRecord2(content[0]) && content[0].text === "Operation aborted";
-}
-function interruptedLegacyIndexes(outcome, taskCount) {
-  const indexes2 = Array.from({ length: taskCount }, (_task, index) => index);
-  if (outcome === void 0 || outcome === "interrupted") return indexes2;
-  if (outcome === "rejected" || outcome.results.length === 0) return [];
-  return indexes2.filter((index) => {
-    const result = outcome.results[index];
-    return !result || result.exitCode === -1 || result.stopReason === "aborted";
-  });
-}
-function unstartedResult(task) {
-  return {
-    agent: task.agent,
-    agentSource: "unknown",
-    task: task.task,
-    exitCode: -1,
-    messages: [],
-    stderr: "",
-    usage: emptyUsage(),
-    toolCalls: {},
-    completedTurns: 0,
-    turnInProgress: false,
-    liveLog: []
-  };
-}
-function legacyPlan(previousToolCallId, tasks, outcome, pending2) {
-  const details = typeof outcome === "object" ? outcome : void 0;
-  return {
-    previousToolCallId,
-    tasks: pending2.map((index) => tasks[index]),
-    taskIndexes: pending2,
-    details: details && {
-      ...details,
-      results: pending2.map((index) => details.results[index] ?? unstartedResult(tasks[index]))
-    }
-  };
-}
-function findLatestResumableSubagentCalls(ctx) {
-  const entries = branchEntries(ctx);
-  const calls = /* @__PURE__ */ new Map();
-  const results = /* @__PURE__ */ new Map();
-  const launches = [];
-  entries.forEach((entry, order) => {
-    if (entry?.type !== "message") return;
-    const msg = entry.message;
-    for (const call of getSubagentToolCalls(msg)) {
-      const tasks2 = normalizeTasks(call.args);
-      if (tasks2) calls.set(call.id, { tasks: tasks2, order });
-    }
-    if (msg?.role !== "toolResult" || !isSubagentLaunchToolName(msg.toolName) || typeof msg.toolCallId !== "string")
-      return;
-    const details = isSubagentDetails(msg.details) ? msg.details : void 0;
-    const tasks = calls.get(msg.toolCallId)?.tasks;
-    if (details && asyncJobId(details) && tasks) launches.push({ toolCallId: msg.toolCallId, tasks, details, order });
-    else
-      results.set(msg.toolCallId, {
-        outcome: details ?? (isPiAbortedToolResult(msg) ? "interrupted" : "rejected"),
-        order
-      });
-  });
-  const asyncLaunchIds = new Set(launches.map((launch) => launch.toolCallId));
-  const candidates = [];
-  for (const [id, call] of calls) {
-    if (asyncLaunchIds.has(id)) continue;
-    const result = results.get(id);
-    const pending2 = interruptedLegacyIndexes(result?.outcome, call.tasks.length);
-    if (pending2.length > 0)
-      candidates.push({ id, pending: pending2, callOrder: call.order, activityOrder: result?.order ?? call.order });
-  }
-  const asyncPlans = findPendingAsyncPlans(entries, launches);
-  const latest = candidates.sort((a, b) => a.activityOrder - b.activityOrder).at(-1);
-  if (!latest) return excludeStoppedWorkers(asyncPlans, entries, calls);
-  const batch = candidates.filter((candidate) => candidate.callOrder === latest.callOrder);
-  const siblingResultOrders = Array.from(calls.entries()).filter(([, call]) => call.order === latest.callOrder).map(([toolCallId]) => results.get(toolCallId)?.order).filter((order) => typeof order === "number");
-  const latestBatchActivity = Math.max(
-    latest.callOrder,
-    ...batch.map((candidate) => candidate.activityOrder),
-    ...siblingResultOrders
-  );
-  if (!hasOnlyIgnorableTrailingEntries(entries, latestBatchActivity))
-    return excludeStoppedWorkers(asyncPlans, entries, calls);
-  const legacyPlans = batch.map(
-    ({ id, pending: pending2 }) => legacyPlan(id, calls.get(id)?.tasks ?? [], results.get(id)?.outcome, pending2)
-  );
-  return excludeStoppedWorkers([...asyncPlans, ...legacyPlans], entries, calls);
-}
-function recoveryWorkerLabels(plans) {
-  return plans.flatMap(
-    (plan) => plan.tasks.map((task, index) => formatSubagentLabel(plan.details?.results[index] ?? task))
-  );
-}
-function sameTasks(a, b) {
-  if (a.length !== b.length) return false;
-  return a.every((task, index) => {
-    const other = b[index];
-    return task.agent === other.agent && task.task === other.task && task.intelligence === other.intelligence && task.cwd === other.cwd && (getTaskBranchSize(task) ?? 1) === (getTaskBranchSize(other) ?? 1);
-  });
-}
-function isFinishedResult(result) {
-  return !!result && result.exitCode === 0 && !isResultError(result);
-}
 
 // extension/contracts.ts
 function isRecord4(value) {
@@ -2804,59 +2126,6 @@ function prepareIntelligenceArguments(args, key) {
   const items = args[key];
   return { ...args, [key]: Array.isArray(items) ? items.map(omitNull) : omitNull(items) };
 }
-function normalizeRecoveryIntelligence(tasks, presets = [], settings) {
-  const exposeChoice = presets.length >= 2 && intelligenceEnabled(presets, settings);
-  return tasks.map((task) => {
-    if (exposeChoice) return { ...task };
-    const { intelligence: _intelligence, ...rest } = task;
-    return rest;
-  });
-}
-var preparedRecoveryPlans = /* @__PURE__ */ new WeakMap();
-function getPreparedRecoveryPlan(args) {
-  return preparedRecoveryPlans.get(args);
-}
-function matchingRecoveryPlanIndexes(tasks, plans, presets = [], settings, hasAgentTypes = true) {
-  const exact = plans.flatMap((plan, index) => sameTasks(plan.tasks, tasks) ? [index] : []);
-  const normalize = (items) => normalizeRecoveryIntelligence(items, presets, settings).map(
-    (task) => hasAgentTypes ? task : { ...task, agent: DEFAULT_AGENT.name }
-  );
-  const requested = tasks.map((task) => hasAgentTypes ? task : { ...task, agent: DEFAULT_AGENT.name });
-  if (exact.length > 0) return exact;
-  return plans.flatMap(
-    (plan, index) => sameTasks(normalize(plan.tasks), requested) && tasks.every((task, index2) => task.agent === DEFAULT_AGENT.name || task.agent === plan.tasks[index2].agent) ? [index] : []
-  );
-}
-function findRecoveryPlanIndex(tasks, plans, presets = [], settings, hasAgentTypes = true) {
-  const matches = matchingRecoveryPlanIndexes(tasks, plans, presets, settings, hasAgentTypes);
-  if (matches.length > 1) throw new Error("Ambiguous subagent recovery: a saved tool-call identity is required.");
-  return matches[0] ?? -1;
-}
-function prepareRecoveryArguments(args, plans, presets = [], settings, hasAgentTypes = true) {
-  if (!isRecord4(args) || !Array.isArray(args.tasks)) return args;
-  const tasks = args.tasks.map(
-    (task) => !hasAgentTypes && isRecord4(task) && task.agent === void 0 ? { ...task, agent: DEFAULT_AGENT.name } : task
-  );
-  const isTask = (task) => isRecord4(task) && typeof task.agent === "string" && typeof task.task === "string" && ["max_agents_allowed", "max_agents_in_branch", "max_subagents_allowed"].every(
-    (key) => task[key] === void 0 || typeof task[key] === "number"
-  );
-  if (!tasks.every(isTask)) return args;
-  const matches = matchingRecoveryPlanIndexes(tasks, plans, presets, settings, hasAgentTypes);
-  if (matches.length === 0) return args;
-  const prepared = {
-    ...args,
-    tasks: normalizeRecoveryIntelligence(tasks, presets, settings).map((task) => {
-      const { agent, max_agents_allowed: _inclusive, max_agents_in_branch: _previous, ...rest } = task;
-      return {
-        ...rest,
-        ...hasAgentTypes ? { agent } : {},
-        max_subagents_allowed: (getTaskBranchSize(task) ?? 1) - 1
-      };
-    })
-  };
-  if (matches.length === 1) preparedRecoveryPlans.set(prepared, plans[matches[0]]);
-  return prepared;
-}
 function validatePreparedArguments(schema, value) {
   if (Value.Check(schema, value)) return value;
   const issues = Array.from(Value.Errors(schema, value), (error) => {
@@ -2871,13 +2140,91 @@ ${issues.join("\n")}`);
 }
 
 // storage/session-fork.ts
-import * as fs9 from "node:fs";
-import * as path11 from "node:path";
+import * as fs6 from "node:fs";
+import * as path7 from "node:path";
+
+// storage/names-identity.ts
+import * as fs5 from "node:fs";
+import * as path6 from "node:path";
+var SUBAGENT_NAMES_FILE_ENV = "PI_SUBAGENT_NAMES_FILE";
+var SUBAGENT_NAMES_CUSTOM_TYPE = "pi-subagent-names";
+function registryHasAgents(file) {
+  try {
+    const parsed = JSON.parse(fs5.readFileSync(file, "utf8"));
+    return isRecord2(parsed) && isRecord2(parsed.agents) && Object.keys(parsed.agents).length > 0;
+  } catch {
+    return false;
+  }
+}
+function findPersistedNamesIdentity(entries) {
+  if (!Array.isArray(entries)) return void 0;
+  const candidates = [];
+  for (const entry of entries) {
+    if (!isRecord2(entry) || entry.type !== "custom" || entry.customType !== SUBAGENT_NAMES_CUSTOM_TYPE) continue;
+    const data = entry.data;
+    if (isRecord2(data) && typeof data.namesFile === "string" && typeof data.ownerId === "string") {
+      candidates.push({ namesFile: data.namesFile, ownerId: data.ownerId });
+    }
+  }
+  if (candidates.length === 0) return void 0;
+  if (candidates.length === 1) return candidates[0];
+  const reversed = [...candidates].reverse();
+  return reversed.find((candidate) => registryHasAgents(candidate.namesFile)) ?? reversed.find((candidate) => {
+    try {
+      return fs5.existsSync(candidate.namesFile);
+    } catch {
+      return false;
+    }
+  }) ?? reversed[0];
+}
+function readSessionHeader(sessionFilePath) {
+  try {
+    const fd = fs5.openSync(sessionFilePath, "r");
+    try {
+      const buf = Buffer.alloc(64 * 1024);
+      const bytes = fs5.readSync(fd, buf, 0, buf.length, 0);
+      const firstLine = buf.toString("utf8", 0, bytes).split("\n")[0];
+      const parsed = JSON.parse(firstLine);
+      return isRecord2(parsed) && parsed.type === "session" ? parsed : void 0;
+    } finally {
+      fs5.closeSync(fd);
+    }
+  } catch {
+    return void 0;
+  }
+}
+var ANCESTOR_WALK_LIMIT = 20;
+function findAncestorNamesFile(sessionRoot, currentSessionId, currentHeader) {
+  let id = currentSessionId;
+  let header = isRecord2(currentHeader) ? currentHeader : void 0;
+  for (let depth = 0; depth < ANCESTOR_WALK_LIMIT && id; depth++) {
+    const candidate = path6.join(sessionRoot, sanitizePathComponent(id), "subagent-names.json");
+    try {
+      if (fs5.existsSync(candidate)) return { namesFile: candidate, ownerId: id };
+    } catch {
+    }
+    const parentPath = header?.parentSession;
+    if (typeof parentPath !== "string" || parentPath.length === 0) return void 0;
+    header = readSessionHeader(parentPath);
+    id = typeof header?.id === "string" ? header.id : void 0;
+  }
+  return void 0;
+}
+var INHERITED_NAMES_FILE = process.env[SUBAGENT_NAMES_FILE_ENV];
+function getInheritedNamesFile() {
+  return INHERITED_NAMES_FILE;
+}
+function getNamesFilePath(sessionRoot, topLevelSessionId, inherited = INHERITED_NAMES_FILE) {
+  if (inherited) return inherited;
+  return path6.join(sessionRoot, sanitizePathComponent(topLevelSessionId), "subagent-names.json");
+}
+
+// storage/session-fork.ts
 function latestSessionFile(sessionDir) {
   try {
-    const entries = fs9.readdirSync(sessionDir).filter((name) => name.endsWith(".jsonl")).map((name) => {
-      const file = path11.join(sessionDir, name);
-      return { file, mtimeMs: fs9.statSync(file).mtimeMs };
+    const entries = fs6.readdirSync(sessionDir).filter((name) => name.endsWith(".jsonl")).map((name) => {
+      const file = path7.join(sessionDir, name);
+      return { file, mtimeMs: fs6.statSync(file).mtimeMs };
     }).sort((a, b) => b.mtimeMs - a.mtimeMs);
     return entries[0]?.file;
   } catch {
@@ -2887,11 +2234,11 @@ function latestSessionFile(sessionDir) {
 function forkSessionInto(originalSessionDir, forkSessionDir) {
   const source = latestSessionFile(originalSessionDir);
   if (!source) return false;
-  fs9.mkdirSync(forkSessionDir, { recursive: true });
-  const target = path11.join(forkSessionDir, path11.basename(source));
+  fs6.mkdirSync(forkSessionDir, { recursive: true });
+  const target = path7.join(forkSessionDir, path7.basename(source));
   const forkSuffix = `fork-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   try {
-    const lines = fs9.readFileSync(source, "utf8").split("\n");
+    const lines = fs6.readFileSync(source, "utf8").split("\n");
     for (let i = 0; i < lines.length; i++) {
       if (!lines[i].trim()) continue;
       try {
@@ -2907,11 +2254,11 @@ function forkSessionInto(originalSessionDir, forkSessionDir) {
       } catch {
       }
     }
-    fs9.writeFileSync(target, lines.join("\n"), "utf8");
+    fs6.writeFileSync(target, lines.join("\n"), "utf8");
     return true;
   } catch {
     try {
-      fs9.copyFileSync(source, target);
+      fs6.copyFileSync(source, target);
       return true;
     } catch {
       return false;
@@ -2944,13 +2291,13 @@ var SUBAGENT_PREVENT_CYCLES_ENV2 = "PI_SUBAGENT_PREVENT_CYCLES";
 var SUBAGENT_FALLBACK_MODEL_ENV = "PI_SUBAGENT_FALLBACK_MODEL";
 
 // runner/extension-policy.ts
-import * as fs10 from "node:fs";
-import * as os3 from "node:os";
-import * as path12 from "node:path";
+import * as fs7 from "node:fs";
+import * as os2 from "node:os";
+import * as path8 from "node:path";
 import {
   DefaultPackageManager,
   SettingsManager,
-  getAgentDir as getAgentDir4
+  getAgentDir as getAgentDir3
 } from "@earendil-works/pi-coding-agent";
 function excludedExtensions(env = process.env, settings = loadSubagentSettings()) {
   const envValues = [env["PI-SUBAGENT-EXCLUDE-EXTENSIONS"], env.PI_SUBAGENT_EXCLUDE_EXTENSIONS];
@@ -2973,38 +2320,38 @@ function subagentDisabled(env = process.env, settings = loadSubagentSettings()) 
   return values.some((value) => value === "1" || value?.toLowerCase() === "true");
 }
 function resolvedPath(value, cwd) {
-  const absolute = path12.resolve(cwd, value.startsWith("~/") ? path12.join(os3.homedir(), value.slice(2)) : value);
-  return fs10.existsSync(absolute) ? fs10.realpathSync(absolute) : absolute;
+  const absolute = path8.resolve(cwd, value.startsWith("~/") ? path8.join(os2.homedir(), value.slice(2)) : value);
+  return fs7.existsSync(absolute) ? fs7.realpathSync(absolute) : absolute;
 }
 function npmName(source) {
   const spec = source.replace(/^npm:/, "");
   return /^(?:@[^/\s]+\/)?[^/@\s]+(?:@[^\s]+)?$/.test(spec) ? spec.slice(0, spec.indexOf("@", 1) === -1 ? void 0 : spec.indexOf("@", 1)) : void 0;
 }
 function manifestName(directory) {
-  const parsed = JSON.parse(fs10.readFileSync(path12.join(directory, "package.json"), "utf8"));
+  const parsed = JSON.parse(fs7.readFileSync(path8.join(directory, "package.json"), "utf8"));
   return typeof parsed === "object" && parsed !== null && "name" in parsed && typeof parsed.name === "string" ? parsed.name : void 0;
 }
 function packageName(resource, cwd, agentDir) {
   if (resource.metadata.source.startsWith("npm:")) return npmName(resource.metadata.source);
   if (resource.metadata.origin === "package" && resource.metadata.baseDir) {
     const base = resolvedPath(resource.metadata.baseDir, cwd);
-    if (fs10.existsSync(path12.join(base, "package.json"))) return manifestName(base);
+    if (fs7.existsSync(path8.join(base, "package.json"))) return manifestName(base);
   }
   const resourcePath = resolvedPath(resource.path, cwd);
-  let directory = fs10.statSync(resourcePath).isDirectory() ? resourcePath : path12.dirname(resourcePath);
+  let directory = fs7.statSync(resourcePath).isDirectory() ? resourcePath : path8.dirname(resourcePath);
   const boundaries = new Set(
     [
       cwd,
       agentDir,
-      path12.join(cwd, ".pi"),
-      path12.join(cwd, ".pi/extensions"),
-      path12.join(agentDir, "extensions"),
-      os3.homedir()
+      path8.join(cwd, ".pi"),
+      path8.join(cwd, ".pi/extensions"),
+      path8.join(agentDir, "extensions"),
+      os2.homedir()
     ].map((entry) => resolvedPath(entry, cwd))
   );
-  while (!boundaries.has(directory) && directory !== path12.dirname(directory)) {
-    if (fs10.existsSync(path12.join(directory, "package.json"))) return manifestName(directory);
-    directory = path12.dirname(directory);
+  while (!boundaries.has(directory) && directory !== path8.dirname(directory)) {
+    if (fs7.existsSync(path8.join(directory, "package.json"))) return manifestName(directory);
+    directory = path8.dirname(directory);
   }
   return void 0;
 }
@@ -3015,13 +2362,13 @@ function isExcluded(resource, excludes, cwd, agentDir) {
     if (resource.metadata.origin === "package" && exclude === resource.metadata.source || name !== void 0 && npmName(exclude) === name)
       return true;
     const excludedPath = resolvedPath(exclude, cwd);
-    return resourcePath === excludedPath || resourcePath.startsWith(`${excludedPath}${path12.sep}`);
+    return resourcePath === excludedPath || resourcePath.startsWith(`${excludedPath}${path8.sep}`);
   });
 }
 function isRemote(source) {
   return /^(?:npm:|git:|https?:\/\/|git@|ssh:)/.test(source);
 }
-async function childExtensionArgs(args, cwd, projectTrusted = false, excludes = excludedExtensions(), agentDir = getAgentDir4()) {
+async function childExtensionArgs(args, cwd, projectTrusted = false, excludes = excludedExtensions(), agentDir = getAgentDir3()) {
   if (excludes.length === 0) return args;
   const rest = [];
   const explicit = [];
@@ -3066,7 +2413,7 @@ async function childExtensionArgs(args, cwd, projectTrusted = false, excludes = 
       }
     } else {
       const local = resolvedPath(source, cwd);
-      if (!fs10.existsSync(local)) throw new Error(`Missing explicit extension source: ${source}`);
+      if (!fs7.existsSync(local)) throw new Error(`Missing explicit extension source: ${source}`);
       resolved = await manager.resolveExtensionSources([local], { temporary: true });
     }
     explicitResources.push(...resolved.extensions);
@@ -3081,7 +2428,7 @@ async function childExtensionArgs(args, cwd, projectTrusted = false, excludes = 
   const kept = /* @__PURE__ */ new Set();
   for (const resource of [...explicitResources, ...automatic]) {
     if (!resource.enabled || isExcluded(resource, excludes, cwd, agentDir)) continue;
-    if (!fs10.statSync(resource.path).isFile()) {
+    if (!fs7.statSync(resource.path).isFile()) {
       throw new Error(`Extension source did not resolve to files: ${resource.path}. Pass its entry point explicitly.`);
     }
     kept.add(resource.path);
@@ -3095,28 +2442,28 @@ async function childExtensionArgs(args, cwd, projectTrusted = false, excludes = 
 }
 
 // runner/resource-paths.ts
-import * as fs11 from "node:fs";
-import * as os4 from "node:os";
-import * as path13 from "node:path";
+import * as fs8 from "node:fs";
+import * as os3 from "node:os";
+import * as path9 from "node:path";
 import { fileURLToPath } from "node:url";
 function resolveExtensionArg(value) {
   if (!value) return value;
   if (value.startsWith("npm:") || value.startsWith("git:")) return value;
-  if (value.startsWith("~/")) return path13.join(os4.homedir(), value.slice(2));
-  if (path13.isAbsolute(value)) return value;
-  const resolved = path13.resolve(process.cwd(), value);
-  return fs11.existsSync(resolved) ? resolved : value;
+  if (value.startsWith("~/")) return path9.join(os3.homedir(), value.slice(2));
+  if (path9.isAbsolute(value)) return value;
+  const resolved = path9.resolve(process.cwd(), value);
+  return fs8.existsSync(resolved) ? resolved : value;
 }
 function resolveInheritedResource(flag, value, startupCwd) {
-  if (path13.isAbsolute(value)) return value;
+  if (path9.isAbsolute(value)) return value;
   if (value.startsWith("file://")) return fileURLToPath(value);
   if (!/^[a-z]:/i.test(value) && (/^[a-z][a-z\d+.-]*:/i.test(value) || value.startsWith("git@"))) return value;
-  if (value === "~") return os4.homedir();
+  if (value === "~") return os3.homedir();
   if (value.startsWith("~/") || process.platform === "win32" && value.startsWith("~\\"))
-    return path13.join(os4.homedir(), value.slice(2));
-  if (flag === "--theme" && !/[\\/]/.test(value) && !value.endsWith(".json") && !fs11.existsSync(path13.resolve(startupCwd, value)))
+    return path9.join(os3.homedir(), value.slice(2));
+  if (flag === "--theme" && !/[\\/]/.test(value) && !value.endsWith(".json") && !fs8.existsSync(path9.resolve(startupCwd, value)))
     return value;
-  return path13.resolve(startupCwd, value);
+  return path9.resolve(startupCwd, value);
 }
 
 // runner/arguments.ts
@@ -3295,9 +2642,8 @@ function buildPiArgs(agent, systemPromptPath, task, sessionDir, resumeSession, f
   if (resumeSession || resumeSettings) {
     const savedFile = savedSessionFile === void 0 ? sessionDir ? latestSessionFile(sessionDir) : void 0 : savedSessionFile;
     if (savedFile) args.push("--session", savedFile);
-    else if (resumeSettings)
+    else
       throw new Error(`Cannot resume named subagent: no saved session file in ${sessionDir ?? "(missing directory)"}.`);
-    else args.push("--continue");
   }
   const model = resumeSettings ? resumeSettings.model : selection?.model ?? resolveSubagentModel(agent.model, fallbackModelOverride, settings);
   if (provider) args.push("--provider", provider);
@@ -3320,12 +2666,12 @@ function buildPiArgs(agent, systemPromptPath, task, sessionDir, resumeSession, f
   if (systemPromptPath) args.push("--append-system-prompt", systemPromptPath);
   return {
     args,
-    prompt: rawPrompt || agent.source === "default" ? task : resumeSession ? `Continue the previous task from where you left off. Original task: ${task}` : `Task: ${task}`
+    prompt: rawPrompt || agent.source === "default" ? task : `Task: ${task}`
   };
 }
 
 // names.ts
-import * as path16 from "node:path";
+import * as path14 from "node:path";
 import { randomInt as randomInt2 } from "node:crypto";
 
 // agent-names.ts
@@ -5345,19 +4691,151 @@ var AGENT_NAMES = [
   "Nandini"
 ];
 
+// storage/names-registry.ts
+import * as fs10 from "node:fs";
+import * as path11 from "node:path";
+
+// storage/names-lock.ts
+import * as fs9 from "node:fs";
+import * as path10 from "node:path";
+var LOCK_RETRY_INTERVAL_MS = 25;
+var LOCK_TIMEOUT_MS = 5e3;
+var LOCK_STALE_MS = 15e3;
+function lockDirFor(file) {
+  return `${file}.lock`;
+}
+async function sleep(ms) {
+  return new Promise((resolve13) => setTimeout(resolve13, ms));
+}
+async function acquireNamesLock(file) {
+  const lockDir = lockDirFor(file);
+  fs9.mkdirSync(path10.dirname(lockDir), { recursive: true });
+  const deadline = Date.now() + LOCK_TIMEOUT_MS;
+  while (true) {
+    try {
+      fs9.mkdirSync(lockDir);
+      return () => {
+        try {
+          fs9.rmdirSync(lockDir);
+        } catch {
+        }
+      };
+    } catch (err) {
+      if (!isRecord2(err) || err.code !== "EEXIST") {
+        throw new Error(
+          `Cannot create subagent name registry lock ${lockDir}: ${err instanceof Error ? err.message : err}`
+        );
+      }
+    }
+    try {
+      const stat = fs9.statSync(lockDir);
+      if (Date.now() - stat.mtimeMs > LOCK_STALE_MS) {
+        const graveyard = `${lockDir}.stale-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+        try {
+          fs9.renameSync(lockDir, graveyard);
+          const stolen = fs9.statSync(graveyard);
+          if (Date.now() - stolen.mtimeMs > LOCK_STALE_MS) {
+            fs9.rmSync(graveyard, { recursive: true, force: true });
+          } else {
+            try {
+              fs9.renameSync(graveyard, lockDir);
+            } catch {
+              fs9.rmSync(graveyard, { recursive: true, force: true });
+            }
+          }
+        } catch {
+        }
+      }
+    } catch {
+    }
+    if (Date.now() > deadline) {
+      throw new Error(`Timed out waiting for subagent name registry lock: ${lockDir}`);
+    }
+    await sleep(LOCK_RETRY_INTERVAL_MS);
+  }
+}
+
+// storage/name-records.ts
+function emptyNamesRegistry() {
+  return { version: 1, counters: {}, agents: {} };
+}
+
+// storage/names-registry.ts
+function isNameRecord(value) {
+  if (!isRecord2(value)) return false;
+  const strings2 = ["name", "agent", "task", "ownerSessionId", "sessionDir"];
+  if (!strings2.every((key) => typeof value[key] === "string") || typeof value.createdAt !== "number") return false;
+  if (!isRecord2(value.forks) || !Object.values(value.forks).every(
+    (fork) => isRecord2(fork) && typeof fork.sessionDir === "string" && typeof fork.createdAt === "number"
+  ))
+    return false;
+  if (value.activeResumes !== void 0 && (!isRecord2(value.activeResumes) || !Object.values(value.activeResumes).every(
+    (marker) => isRecord2(marker) && typeof marker.pid === "number" && typeof marker.at === "number"
+  )))
+    return false;
+  if (value.budget !== void 0 && (!isRecord2(value.budget) || typeof value.budget.directory !== "string"))
+    return false;
+  if (value.tools !== void 0 && (!Array.isArray(value.tools) || !value.tools.every((tool) => typeof tool === "string")))
+    return false;
+  return ["model", "thinking", "intelligence", "lastResumePrompt"].every(
+    (key) => value[key] === void 0 || typeof value[key] === "string"
+  );
+}
+function isNamesRegistry(value) {
+  return isRecord2(value) && value.version === 1 && isRecord2(value.counters) && Object.values(value.counters).every((count) => typeof count === "number") && isRecord2(value.agents) && Object.values(value.agents).every(isNameRecord);
+}
+function readNamesRegistry(file) {
+  let raw;
+  try {
+    raw = fs10.readFileSync(file, "utf8");
+  } catch {
+    return emptyNamesRegistry();
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (isNamesRegistry(parsed)) return parsed;
+  } catch {
+  }
+  try {
+    const backup = `${file}.corrupt-${Date.now().toString(36)}`;
+    fs10.copyFileSync(file, backup);
+    console.warn(`[pi-subagent] Subagent name registry was corrupt; backed it up to ${backup} and starting fresh.`);
+  } catch {
+    console.warn("[pi-subagent] Subagent name registry was corrupt and could not be backed up; starting fresh.");
+  }
+  return emptyNamesRegistry();
+}
+function writeNamesRegistry(file, registry) {
+  fs10.mkdirSync(path11.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
+  fs10.writeFileSync(tmp, JSON.stringify(registry, null, 2), "utf8");
+  fs10.renameSync(tmp, file);
+}
+async function updateNamesRegistry(file, fn) {
+  const release2 = await acquireNamesLock(file);
+  try {
+    const registry = readNamesRegistry(file);
+    const result = fn(registry);
+    writeNamesRegistry(file, registry);
+    return result;
+  } finally {
+    release2();
+  }
+}
+
 // storage/agent-directory.ts
-import * as fs12 from "node:fs";
-import * as path15 from "node:path";
-import { randomInt, randomUUID as randomUUID4 } from "node:crypto";
+import * as fs11 from "node:fs";
+import * as path13 from "node:path";
+import { randomInt, randomUUID as randomUUID3 } from "node:crypto";
 
 // storage/machine-env.ts
 import { execFileSync } from "node:child_process";
-import * as os5 from "node:os";
-import * as path14 from "node:path";
+import * as os4 from "node:os";
+import * as path12 from "node:path";
 var safe = (value) => value.replace(/[^a-zA-Z0-9_.-]+/g, "_");
 function localUser() {
   try {
-    return os5.userInfo().username;
+    return os4.userInfo().username;
   } catch {
     return String(process.getuid?.() ?? "user");
   }
@@ -5379,7 +4857,7 @@ function windowsTempFromWsl() {
   }
 }
 function detect() {
-  const wsl = process.platform === "linux" && (!!process.env.WSL_DISTRO_NAME || /microsoft/i.test(os5.release()));
+  const wsl = process.platform === "linux" && (!!process.env.WSL_DISTRO_NAME || /microsoft/i.test(os4.release()));
   if (wsl) {
     const distro = process.env.WSL_DISTRO_NAME || "wsl";
     const windows = windowsTempFromWsl();
@@ -5387,13 +4865,13 @@ function detect() {
       return {
         host: `wsl:${distro}`,
         wslDistro: distro,
-        defaultDirectory: path14.join(windows.directory, `pi-subagent-agents-${safe(windows.user)}`)
+        defaultDirectory: path12.join(windows.directory, `pi-subagent-agents-${safe(windows.user)}`)
       };
   }
   return {
-    host: `${process.platform}:${os5.hostname()}`,
+    host: `${process.platform}:${os4.hostname()}`,
     ...wsl ? { wslDistro: process.env.WSL_DISTRO_NAME || "wsl" } : {},
-    defaultDirectory: path14.join(os5.tmpdir(), `pi-subagent-agents-${safe(localUser())}`)
+    defaultDirectory: path12.join(os4.tmpdir(), `pi-subagent-agents-${safe(localUser())}`)
   };
 }
 var cached;
@@ -5429,30 +4907,30 @@ function canonicalAgentName(name) {
 }
 function agentsDirectory(settings) {
   const configured = configuredEnv(AGENTS_DIR_ENV, settings);
-  return configured ? path15.resolve(configured) : machineEnv().defaultDirectory;
+  return configured ? path13.resolve(configured) : machineEnv().defaultDirectory;
 }
 function ensureAgentsDir(dir) {
-  fs12.mkdirSync(dir, { recursive: true, mode: 448 });
-  const stat = fs12.lstatSync(dir);
+  fs11.mkdirSync(dir, { recursive: true, mode: 448 });
+  const stat = fs11.lstatSync(dir);
   if (!stat.isDirectory()) throw new Error(`Agent directory ${dir} is not a real directory.`);
   const uid = process.getuid?.();
   if (uid === void 0) return;
   if (stat.uid !== uid)
     throw new Error(`Agent directory ${dir} is owned by another user. Set ${AGENTS_DIR_ENV} to a private directory.`);
-  if ((stat.mode & 63) !== 0) fs12.chmodSync(dir, 448);
+  if ((stat.mode & 63) !== 0) fs11.chmodSync(dir, 448);
 }
 var fileKey = (name) => encodeURIComponent(name.toLowerCase());
-var recordFile = (dir, name) => path15.join(dir, "agents", `${fileKey(name)}.json`);
-var inboxDir = (dir, name) => path15.join(dir, "inbox", fileKey(name));
+var recordFile = (dir, name) => path13.join(dir, "agents", `${fileKey(name)}.json`);
+var inboxDir = (dir, name) => path13.join(dir, "inbox", fileKey(name));
 function writeAtomic(file, value) {
-  fs12.mkdirSync(path15.dirname(file), { recursive: true, mode: 448 });
-  const tmp = `${file}.tmp-${process.pid}-${randomUUID4()}`;
-  fs12.writeFileSync(tmp, JSON.stringify(value), { encoding: "utf8", mode: 384 });
-  fs12.renameSync(tmp, file);
+  fs11.mkdirSync(path13.dirname(file), { recursive: true, mode: 448 });
+  const tmp = `${file}.tmp-${process.pid}-${randomUUID3()}`;
+  fs11.writeFileSync(tmp, JSON.stringify(value), { encoding: "utf8", mode: 384 });
+  fs11.renameSync(tmp, file);
 }
 function processStart(pid) {
   try {
-    const stat = fs12.readFileSync(`/proc/${pid}/stat`, "utf8");
+    const stat = fs11.readFileSync(`/proc/${pid}/stat`, "utf8");
     return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
   } catch {
     return void 0;
@@ -5493,14 +4971,14 @@ function parseRecord(value) {
 }
 function readRecordFile(file) {
   try {
-    return parseRecord(JSON.parse(fs12.readFileSync(file, "utf8")));
+    return parseRecord(JSON.parse(fs11.readFileSync(file, "utf8")));
   } catch {
     return void 0;
   }
 }
 function recordFiles(dir) {
   try {
-    return fs12.readdirSync(path15.join(dir, "agents")).filter((file) => file.endsWith(".json")).map((file) => path15.join(dir, "agents", file));
+    return fs11.readdirSync(path13.join(dir, "agents")).filter((file) => file.endsWith(".json")).map((file) => path13.join(dir, "agents", file));
   } catch {
     return [];
   }
@@ -5511,7 +4989,7 @@ function listMainAgents(dir) {
 function pruneStale(dir) {
   for (const file of recordFiles(dir)) {
     const record4 = readRecordFile(file);
-    if (!record4 || !isReserved(record4)) fs12.rmSync(file, { force: true });
+    if (!record4 || !isReserved(record4)) fs11.rmSync(file, { force: true });
   }
 }
 function findMainAgent(dir, name) {
@@ -5521,7 +4999,7 @@ function findMainAgent(dir, name) {
 }
 async function withAgentNamesLock(dir, fn) {
   ensureAgentsDir(dir);
-  const release2 = await acquireNamesLock(path15.join(dir, "names"));
+  const release2 = await acquireNamesLock(path13.join(dir, "names"));
   try {
     pruneStale(dir);
     return await fn();
@@ -5541,7 +5019,7 @@ function takenAgentNames(dir, extraNamesFiles = []) {
   }
   for (const file of files) {
     try {
-      if (!fs12.existsSync(file)) continue;
+      if (!fs11.existsSync(file)) continue;
       for (const name of Object.keys(readNamesRegistry(file).agents)) taken.add(name.toLowerCase());
     } catch {
     }
@@ -5583,7 +5061,7 @@ async function claimMainAgentName(dir, request) {
   });
 }
 function clearInbox(dir, name) {
-  fs12.rmSync(inboxDir(dir, name), { recursive: true, force: true });
+  fs11.rmSync(inboxDir(dir, name), { recursive: true, force: true });
 }
 function updateMainAgent(dir, record4) {
   const current = readRecordFile(recordFile(dir, record4.name));
@@ -5595,20 +5073,20 @@ function updateMainAgent(dir, record4) {
 function releaseMainAgent(dir, record4) {
   const file = recordFile(dir, record4.name);
   const current = readRecordFile(file);
-  if (current && sameHolder(current, record4)) fs12.rmSync(file, { force: true });
+  if (current && sameHolder(current, record4)) fs11.rmSync(file, { force: true });
 }
 var messageSequence = 0;
 function postExternalMessage(dir, to, message) {
   const order = `${Date.now().toString(36).padStart(10, "0")}-${(messageSequence++).toString(36).padStart(8, "0")}`;
-  const file = path15.join(inboxDir(dir, to.name), `${order}-${randomUUID4()}.json`);
+  const file = path13.join(inboxDir(dir, to.name), `${order}-${randomUUID3()}.json`);
   writeAtomic(file, { ...message, toSessionId: to.sessionId });
   return file;
 }
 function pickupState(file) {
-  if (fs12.existsSync(file)) return "pending";
+  if (fs11.existsSync(file)) return "pending";
   const rejected = `${file}${REJECTED_SUFFIX}`;
-  if (!fs12.existsSync(rejected)) return "delivered";
-  fs12.rmSync(rejected, { force: true });
+  if (!fs11.existsSync(rejected)) return "delivered";
+  fs11.rmSync(rejected, { force: true });
   return "rejected";
 }
 function parseMessage(value) {
@@ -5622,24 +5100,24 @@ function takeExternalMessages(dir, record4) {
   const inbox = inboxDir(dir, record4.name);
   let files;
   try {
-    files = fs12.readdirSync(inbox).filter((file) => file.endsWith(".json")).sort();
+    files = fs11.readdirSync(inbox).filter((file) => file.endsWith(".json")).sort();
   } catch {
     return [];
   }
   const messages = [];
   for (const file of files) {
-    const full = path15.join(inbox, file);
+    const full = path13.join(inbox, file);
     let parsed;
     try {
-      parsed = parseMessage(JSON.parse(fs12.readFileSync(full, "utf8")));
+      parsed = parseMessage(JSON.parse(fs11.readFileSync(full, "utf8")));
     } catch {
       parsed = void 0;
     }
     try {
       if (parsed?.toSessionId === record4.sessionId) {
-        fs12.rmSync(full, { force: true });
+        fs11.rmSync(full, { force: true });
         messages.push(parsed);
-      } else fs12.renameSync(full, `${full}${REJECTED_SUFFIX}`);
+      } else fs11.renameSync(full, `${full}${REJECTED_SUFFIX}`);
     } catch {
     }
   }
@@ -5704,8 +5182,8 @@ async function updateNameRecord(file, name, patch) {
   });
 }
 function buildForkSessionDir(namesFile, name, resumerSessionId) {
-  return path16.join(
-    path16.dirname(namesFile),
+  return path14.join(
+    path14.dirname(namesFile),
     "forks",
     sanitizePathComponent(name),
     sanitizePathComponent(resumerSessionId)
@@ -5794,6 +5272,31 @@ import {
   truncateToWidth,
   visibleWidth
 } from "@earendil-works/pi-tui";
+
+// ui/value.ts
+import * as os5 from "node:os";
+function asRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
+}
+function finiteNumber(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+function stringValue(value, fallback = "") {
+  return typeof value === "string" ? value : fallback;
+}
+function shortenPath(value) {
+  const home = os5.homedir();
+  return value.startsWith(home) ? `~${value.slice(home.length)}` : value;
+}
+
+// ui/agent-label.ts
+function formatSubagentLabel(identity2) {
+  const name = stringValue(identity2.name);
+  const agent = stringValue(identity2.agent);
+  const intelligence = stringValue(identity2.intelligence);
+  const qualifier = [intelligence ? displayIntelligence(intelligence) : "", agent].filter(Boolean).join("/");
+  return name ? `${name}${qualifier ? ` (${qualifier})` : ""}` : qualifier || "subagent";
+}
 
 // ui/tree-format.ts
 function formatClockTime(epochMs) {
@@ -5982,13 +5485,46 @@ function formatLiveLogEntryBody(entry, theme) {
 }
 
 // ui/session.ts
-import * as fs13 from "node:fs";
-import * as path17 from "node:path";
+import * as fs12 from "node:fs";
+import * as path15 from "node:path";
+
+// storage/session-entries.ts
+function branchEntries(ctx) {
+  const leafId = ctx.sessionManager.getLeafId?.();
+  if (leafId) {
+    const branch = ctx.sessionManager.getBranch?.(leafId);
+    if (Array.isArray(branch)) return branch;
+  }
+  const entries = ctx.sessionManager.getEntries?.();
+  return Array.isArray(entries) ? entries : [];
+}
+function sessionEntryMessage(entry) {
+  if (!isRecord2(entry)) return void 0;
+  if (entry.type === "message") return isRecord2(entry.message) ? entry.message : void 0;
+  if (entry.type !== "custom_message" || typeof entry.customType !== "string") return void 0;
+  const timestamp = typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : entry.timestamp;
+  return {
+    role: "custom",
+    customType: entry.customType,
+    content: entry.content ?? [],
+    display: entry.display,
+    details: entry.details,
+    timestamp
+  };
+}
+function sessionEntryMessages(entries) {
+  return entries.flatMap((entry) => {
+    const message = sessionEntryMessage(entry);
+    return message ? [message] : [];
+  });
+}
+
+// ui/session.ts
 function sessionFilesIn(sessionDir) {
   try {
-    return fs13.readdirSync(sessionDir).filter((name) => name.endsWith(".jsonl")).map((name) => {
-      const file = path17.join(sessionDir, name);
-      return { file, mtimeMs: fs13.statSync(file).mtimeMs };
+    return fs12.readdirSync(sessionDir).filter((name) => name.endsWith(".jsonl")).map((name) => {
+      const file = path15.join(sessionDir, name);
+      return { file, mtimeMs: fs12.statSync(file).mtimeMs };
     }).sort((a, b) => a.mtimeMs - b.mtimeMs).map((entry) => entry.file);
   } catch {
     return [];
@@ -5998,7 +5534,7 @@ function readSessionEntries(file) {
   const messages = [];
   let raw;
   try {
-    raw = fs13.readFileSync(file, "utf8");
+    raw = fs12.readFileSync(file, "utf8");
   } catch {
     return messages;
   }
@@ -6481,78 +6017,33 @@ function makeDetailsFactory(projectAgentsDir, delegationMode) {
 }
 
 // extension/async-jobs.ts
-import { randomUUID as randomUUID7 } from "node:crypto";
+import { randomUUID as randomUUID6 } from "node:crypto";
 
 // extension/runtime.ts
 import { truncateToWidth as truncateToWidth2 } from "@earendil-works/pi-tui";
-import * as path18 from "node:path";
+import * as path17 from "node:path";
 
-// extension/models.ts
-var SUBAGENT_FALLBACK_MODEL_ENV2 = "PI_SUBAGENT_FALLBACK_MODEL";
-var RESUME_INTERACTIVE_DELAY_MS = 50;
-var RESUME_MODEL_DEF = {
-  id: RESUME_MODEL_ID,
-  name: "Pi Subagent Resume",
-  reasoning: false,
-  input: ["text"],
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-  // Keep this large so Pi's pre-prompt auto-compaction does not invoke the
-  // synthetic provider before the visible resume prompt is appended. That would
-  // consume the tool-call phase during compaction and the real resume turn
-  // would only see the final text message.
-  contextWindow: 1e6,
-  maxTokens: 16
-};
-function getMessageText2(message) {
-  const content = isRecord4(message) ? message.content : void 0;
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content.map((part) => part?.type === "text" && typeof part.text === "string" ? part.text : "").join("");
-}
-function isSyntheticResumePrompt(context, taskCount) {
-  const messages = isRecord4(context) && Array.isArray(context.messages) ? context.messages : [];
-  const lastUser = [...messages].reverse().find((message) => message?.role === "user");
-  return getMessageText2(lastUser).trim() === `Resuming ${taskCount} subagents...`;
-}
-function formatModelFlag(model) {
-  if (!model?.id || !model?.provider) return void 0;
-  return `${model.provider}/${model.id}`;
-}
-function findLastNonResumeModel(ctx) {
-  const entries = branchEntries(ctx);
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i];
-    if (entry?.type !== "model_change") continue;
-    const provider = entry.provider;
-    const modelId = entry.modelId;
-    if (provider === RESUME_PROVIDER) continue;
-    if (typeof provider !== "string" || typeof modelId !== "string") continue;
-    const model = ctx.modelRegistry?.find?.(provider, modelId);
-    if (model) return model;
+// storage/session-dirs.ts
+import * as path16 from "node:path";
+import { getAgentDir as getAgentDir4 } from "@earendil-works/pi-coding-agent";
+var SUBAGENT_SESSION_ROOT_ENV = "PI_SUBAGENT_SESSION_ROOT";
+function getDefaultSubagentSessionRoot(ctx) {
+  const inheritedRoot = process.env[SUBAGENT_SESSION_ROOT_ENV];
+  if (inheritedRoot) return inheritedRoot;
+  const mainSessionDir = ctx.sessionManager.getSessionDir?.();
+  if (typeof mainSessionDir === "string" && mainSessionDir.length > 0) {
+    return path16.join(mainSessionDir, "subagents");
   }
-  return void 0;
+  return path16.join(getAgentDir4(), "sessions", "subagents");
 }
-function getEnvFallbackModel(ctx, settings) {
-  const raw = configuredEnv(SUBAGENT_FALLBACK_MODEL_ENV2, settings);
-  if (!raw || !raw.includes("/")) return void 0;
-  const [provider, ...idParts] = raw.split("/");
-  const id = idParts.join("/");
-  if (!provider || !id) return void 0;
-  return ctx.modelRegistry?.find?.(provider, id);
-}
-function getRestorableModel(ctx, settings) {
-  if (ctx.model?.provider && ctx.model.provider !== RESUME_PROVIDER) return ctx.model;
-  return findLastNonResumeModel(ctx) ?? getEnvFallbackModel(ctx, settings);
-}
-function selectParentModelForSubagent(currentModel, modelBeforeSynthetic, historicalRealModel, lastRestorableModel) {
-  if (currentModel?.provider && currentModel.provider !== RESUME_PROVIDER) {
-    return currentModel;
-  }
-  return modelBeforeSynthetic ?? historicalRealModel ?? lastRestorableModel;
+function buildSubagentSessionDir(root, parentSessionId, toolCallId, index) {
+  const safeParent = sanitizePathComponent(parentSessionId);
+  const safeTool = sanitizePathComponent(toolCallId);
+  return path16.join(root, safeParent, safeTool, String(index));
 }
 
 // extension/usage.ts
-import * as fs14 from "node:fs";
+import * as fs13 from "node:fs";
 var usageHistories = /* @__PURE__ */ new WeakMap();
 function nestedForUsage(messages) {
   let cache = usageHistories.get(messages);
@@ -6690,10 +6181,10 @@ function collectLiveUsageSummary(details) {
 function registeredSubagentIds(totals) {
   if (!totals.namesFile) return void 0;
   try {
-    const stat = fs14.statSync(totals.namesFile);
+    const stat = fs13.statSync(totals.namesFile);
     const signature2 = `${totals.namesFile}:${stat.mtimeMs}:${stat.size}`;
     if (totals.registeredNames?.signature === signature2) return totals.registeredNames.ids;
-    const registry = JSON.parse(fs14.readFileSync(totals.namesFile, "utf8"));
+    const registry = JSON.parse(fs13.readFileSync(totals.namesFile, "utf8"));
     if (!isRecord4(registry) || !isRecord4(registry.agents)) return void 0;
     const ids = Object.keys(registry.agents).map((name) => `name:${name.toLowerCase()}`);
     const aliases = /* @__PURE__ */ new Map();
@@ -6749,7 +6240,7 @@ function collectCombinedUsageStatusLine(ctx, liveSummaries = [], requireSubagent
       if (!msg) continue;
       if (msg.role === "toolResult" && isSubagentToolName(msg.toolName) || msg.role === "custom" && msg.customType === "subagent_completion")
         nestedMessages.push(msg);
-      if (msg.role === "assistant" && msg.provider !== RESUME_PROVIDER) {
+      if (msg.role === "assistant" && msg.model !== "synthetic-tool-call") {
         addRawUsage(msg.usage, Boolean(msg.usage));
       }
       if (msg.role === "toolResult" && !isSubagentToolName(msg.toolName)) addRawUsage(msg.usage, false);
@@ -6799,24 +6290,6 @@ function collectCombinedUsageStatusLine(ctx, liveSummaries = [], requireSubagent
 }
 
 // extension/runtime.ts
-function clearSyntheticResumeState(state) {
-  state.recoveryPlansByToolCallId?.clear();
-  state.resumeState.plans = [];
-  state.resumeState.phase = "tool";
-  state.resumeState.trigger = "resumePrompt";
-}
-function getParentModelForSubagent(state, ctx) {
-  const currentModel = ctx?.model;
-  if (currentModel?.provider && currentModel.provider !== RESUME_PROVIDER) {
-    return currentModel;
-  }
-  return selectParentModelForSubagent(
-    currentModel,
-    state.modelToRestoreAfterResume,
-    findLastNonResumeModel(ctx) ?? getEnvFallbackModel(ctx, state.settings),
-    state.lastRestorableModel
-  );
-}
 function deferDuringReload(state, generation, run) {
   const handoff = state.reloadHandoff;
   if (state.sessionActive || !handoff || generation !== state.lifecycleGeneration) return false;
@@ -6824,12 +6297,10 @@ function deferDuringReload(state, generation, run) {
   return true;
 }
 var durableTasks = /* @__PURE__ */ new WeakSet();
-function scheduleSessionTask(state, callback, delayMs, cancelOnInterrupt = false, durable = false) {
+function scheduleSessionTask(state, callback, delayMs, durable = false) {
   const expectedGeneration = state.lifecycleGeneration;
-  const interruptEpoch = state.interruptEpoch ?? 0;
   const run = () => {
     if (!state.sessionActive || expectedGeneration !== state.lifecycleGeneration) return;
-    if (cancelOnInterrupt && interruptEpoch !== (state.interruptEpoch ?? 0)) return;
     callback();
   };
   const timer = setTimeout(() => {
@@ -6845,30 +6316,6 @@ function clearSessionTasks(state, keepDurable = false) {
     clearTimeout(timer);
     state.scheduledTasks.delete(timer);
   }
-}
-function sendAutomaticResumePrompt(state, prompt) {
-  state.pendingAutomaticResume = {
-    prompt,
-    interruptEpoch: state.interruptEpoch ?? 0,
-    resumeEpoch: state.resumeEpoch ?? 0
-  };
-  state.pi.sendUserMessage(prompt, { deliverAs: "steer" });
-}
-async function restoreVisibleModelForResume(state, expectedGeneration = state.lifecycleGeneration) {
-  if (!state.sessionActive || expectedGeneration !== state.lifecycleGeneration) return void 0;
-  const restore = state.modelToRestoreAfterResume ?? state.lastRestorableModel;
-  if (!restore) return void 0;
-  state.lastRestorableModel = restore;
-  if (state.latestSessionCtx?.model?.provider === RESUME_PROVIDER) {
-    try {
-      await state.pi.setModel(restore);
-    } catch (err) {
-      if (state.sessionActive && expectedGeneration === state.lifecycleGeneration) {
-        console.error("[pi-subagent] Failed to restore real model during resume:", err);
-      }
-    }
-  }
-  return restore;
 }
 function ensureBudget(state) {
   if (state.budgetSetupError) throw state.budgetSetupError;
@@ -6891,7 +6338,7 @@ function ensureBudget(state) {
       }
     }
     state.currentBudget = createBudget(
-      path18.join(
+      path17.join(
         state.currentSubagentSessionRoot,
         state.currentSessionId.replace(/[^a-zA-Z0-9_.-]+/g, "_"),
         "subagent-budget"
@@ -6904,21 +6351,6 @@ function ensureBudget(state) {
   }
   readBudget(state.currentBudget);
   return state.currentBudget;
-}
-async function restoreModelAfterResumeFailure(state, ctx) {
-  if (!state.sessionActive) return;
-  const restore = state.modelToRestoreAfterResume;
-  state.modelToRestoreAfterResume = void 0;
-  state.pendingResumePlans = [];
-  clearSyntheticResumeState(state);
-  if (!restore) return;
-  try {
-    await state.pi.setModel(restore);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    ctx?.ui?.notify?.(`Failed to restore model after subagent resume error: ${message}`, "error");
-    console.error("[pi-subagent] Failed to restore model after resume error:", err);
-  }
 }
 function updateCombinedUsageStatus(state, ctx) {
   const targetCtx = ctx ?? state.latestSessionCtx;
@@ -6950,13 +6382,13 @@ function getSessionDirForTask(state, toolCallId, index) {
 }
 
 // broker/files.ts
-import * as fs19 from "node:fs";
-import * as path20 from "node:path";
+import * as fs18 from "node:fs";
+import * as path19 from "node:path";
 import { createHash as createHash3, createHmac, timingSafeEqual } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
 // broker/progress.ts
-import * as fs15 from "node:fs";
+import * as fs14 from "node:fs";
 import { dirname as dirname9 } from "node:path";
 
 // extension/progress-preview.ts
@@ -7204,9 +6636,9 @@ function brokerProgressWriter(file) {
   const updates = new ProgressCoalescer(() => {
     if (!latest) return;
     try {
-      fs15.mkdirSync(dirname9(file), { recursive: true, mode: 448 });
-      fs15.writeFileSync(temp, JSON.stringify(slimDetailsForProgress(latest)), { mode: 384 });
-      fs15.renameSync(temp, file);
+      fs14.mkdirSync(dirname9(file), { recursive: true, mode: 448 });
+      fs14.writeFileSync(temp, JSON.stringify(slimDetailsForProgress(latest)), { mode: 384 });
+      fs14.renameSync(temp, file);
     } catch {
     }
   });
@@ -7217,9 +6649,9 @@ function brokerProgressWriter(file) {
     },
     dispose() {
       updates.dispose();
-      for (const path34 of [file, temp]) {
+      for (const path33 of [file, temp]) {
         try {
-          fs15.rmSync(path34, { force: true });
+          fs14.rmSync(path33, { force: true });
         } catch {
         }
       }
@@ -7234,11 +6666,11 @@ function brokerProgressReader(file, onUpdate) {
     if (now < nextCheck) return;
     nextCheck = now + 100;
     try {
-      const stat = fs15.statSync(file, { throwIfNoEntry: false });
+      const stat = fs14.statSync(file, { throwIfNoEntry: false });
       if (!stat) return;
       const key = `${stat.ino}:${stat.mtimeMs}:${stat.size}`;
       if (signature2 === key) return;
-      const details = JSON.parse(fs15.readFileSync(file, "utf8"));
+      const details = JSON.parse(fs14.readFileSync(file, "utf8"));
       if (!isSubagentDetails(details) || details.results.length !== 1) return;
       const result = details.results[0];
       if (result?.exitCode !== -1 || typeof result.agent !== "string" || typeof result.task !== "string") return;
@@ -7250,18 +6682,18 @@ function brokerProgressReader(file, onUpdate) {
 }
 
 // storage/tree-concurrency.ts
-import * as fs18 from "node:fs";
-import * as path19 from "node:path";
-import { randomUUID as randomUUID5 } from "node:crypto";
+import * as fs17 from "node:fs";
+import * as path18 from "node:path";
+import { randomUUID as randomUUID4 } from "node:crypto";
 
 // storage/tree-concurrency-ledger.ts
-import * as fs17 from "node:fs";
+import * as fs16 from "node:fs";
 
 // storage/tree-concurrency-process.ts
-import * as fs16 from "node:fs";
+import * as fs15 from "node:fs";
 function procInfo(pid) {
   try {
-    const stat = fs16.readFileSync(`/proc/${pid}/stat`, "utf8");
+    const stat = fs15.readFileSync(`/proc/${pid}/stat`, "utf8");
     const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
     return { startTime: fields[19], dead: fields[0] === "Z" || fields[0] === "X" };
   } catch {
@@ -7374,7 +6806,7 @@ function maintain(state) {
 function readLedger(directory) {
   try {
     let revision = -1;
-    for (const name of fs17.readdirSync(directory)) {
+    for (const name of fs16.readdirSync(directory)) {
       const match = /^state-(\d+)\.json$/.exec(name);
       if (match) revision = Math.max(revision, Number(match[1]));
     }
@@ -7436,7 +6868,7 @@ function matchesProcess(pid, startTime) {
 var TreeConcurrencyStore = class {
   directory;
   constructor(directory) {
-    this.directory = path19.resolve(directory);
+    this.directory = path18.resolve(directory);
     readLedger(this.directory);
   }
   transaction(change) {
@@ -7456,7 +6888,7 @@ var TreeConcurrencyStore = class {
   enqueue(name, parentToken, ownerPid = process.pid) {
     if (typeof name !== "string" || !name) throw new Error("Worker name must not be empty");
     if (parentToken !== void 0 && typeof parentToken !== "string") throw new Error("Invalid parent worker token");
-    const token = randomUUID5();
+    const token = randomUUID4();
     const owner = processIdentity(ownerPid);
     return this.transaction((state) => {
       const parent = parentToken ? state.entries.find((entry) => entry.token === parentToken) : void 0;
@@ -7610,16 +7042,16 @@ var TreeConcurrencyStore = class {
 function createTreeConcurrencyStore(options = {}) {
   const inherited = !options.directory && process.env[TREE_CONCURRENCY_DIR_ENV];
   if (inherited) return openTreeConcurrencyStore(inherited);
-  if (options.directory && fs18.existsSync(options.directory)) return openTreeConcurrencyStore(options.directory);
+  if (options.directory && fs17.existsSync(options.directory)) return openTreeConcurrencyStore(options.directory);
   const limit = options.limit ?? 1;
   if (!validLimit(limit)) throw new Error("Global concurrency limit must be a positive safe integer");
   let directory = options.directory;
   if (!directory) {
-    const temporaryRoot = path19.resolve("tmp");
-    fs18.mkdirSync(temporaryRoot, { recursive: true });
-    directory = fs18.mkdtempSync(path19.join(temporaryRoot, "tree-concurrency-"));
+    const temporaryRoot = path18.resolve("tmp");
+    fs17.mkdirSync(temporaryRoot, { recursive: true });
+    directory = fs17.mkdtempSync(path18.join(temporaryRoot, "tree-concurrency-"));
   } else {
-    fs18.mkdirSync(directory, { recursive: true, mode: 448 });
+    fs17.mkdirSync(directory, { recursive: true, mode: 448 });
   }
   commitLedger(directory, 0, { version: 1, limit, root: processIdentity(process.pid), entries: [] });
   return openTreeConcurrencyStore(directory);
@@ -7631,24 +7063,24 @@ function openTreeConcurrencyStore(directory) {
 // broker/files.ts
 function brokerPath(endpoint, kind, id) {
   if (!/^[a-f0-9]{64}$/.test(id)) throw new Error("Invalid broker job identity.");
-  return path20.join(endpoint.directory, kind, `${id}.json`);
+  return path19.join(endpoint.directory, kind, `${id}.json`);
 }
 function writeExclusive(file, value) {
-  fs19.mkdirSync(path20.dirname(file), { recursive: true, mode: 448 });
-  const fd = fs19.openSync(file, "wx", 384);
+  fs18.mkdirSync(path19.dirname(file), { recursive: true, mode: 448 });
+  const fd = fs18.openSync(file, "wx", 384);
   try {
-    fs19.writeFileSync(fd, JSON.stringify(value));
-    fs19.fsyncSync(fd);
+    fs18.writeFileSync(fd, JSON.stringify(value));
+    fs18.fsyncSync(fd);
   } finally {
-    fs19.closeSync(fd);
+    fs18.closeSync(fd);
   }
 }
 function readManifest(endpoint) {
-  const secret = fs19.readFileSync(path20.join(endpoint.directory, "secret"), "utf8");
+  const secret = fs18.readFileSync(path19.join(endpoint.directory, "secret"), "utf8");
   const a = Buffer.from(secret), b = Buffer.from(endpoint.secret);
   if (a.length !== b.length || !timingSafeEqual(a, b)) throw new Error("Invalid broker credentials.");
   const manifest = JSON.parse(
-    fs19.readFileSync(path20.join(endpoint.directory, "manifest.json"), "utf8")
+    fs18.readFileSync(path19.join(endpoint.directory, "manifest.json"), "utf8")
   );
   if (manifest.version !== 1 || !matchesProcess(manifest.rootPid, manifest.rootStartTime))
     throw new Error("The root worker broker is unavailable. Saved work was not relaunched.");
@@ -7658,7 +7090,7 @@ function signature(endpoint, spec) {
   return createHmac("sha256", endpoint.secret).update(JSON.stringify(spec)).digest("hex");
 }
 function readBrokerJob(endpoint, id) {
-  const envelope = JSON.parse(fs19.readFileSync(brokerPath(endpoint, "jobs", id), "utf8"));
+  const envelope = JSON.parse(fs18.readFileSync(brokerPath(endpoint, "jobs", id), "utf8"));
   const spec = envelope.spec;
   if (spec?.version !== 1 || spec.id !== id || typeof envelope.mac !== "string" || signature(endpoint, spec) !== envelope.mac)
     throw new Error("Invalid authenticated broker job.");
@@ -7666,17 +7098,17 @@ function readBrokerJob(endpoint, id) {
 }
 function listBrokerJobs(endpoint, pendingOnly = false) {
   readManifest(endpoint);
-  const ready = path20.join(endpoint.directory, "ready");
-  if (!fs19.existsSync(ready)) return [];
-  return fs19.readdirSync(ready).filter(
-    (file) => /^[a-f0-9]{64}\.json$/.test(file) && (!pendingOnly || !fs19.existsSync(brokerPath(endpoint, "finished", file.slice(0, -5))))
+  const ready = path19.join(endpoint.directory, "ready");
+  if (!fs18.existsSync(ready)) return [];
+  return fs18.readdirSync(ready).filter(
+    (file) => /^[a-f0-9]{64}\.json$/.test(file) && (!pendingOnly || !fs18.existsSync(brokerPath(endpoint, "finished", file.slice(0, -5))))
   ).map((file) => readBrokerJob(endpoint, file.slice(0, -5)));
 }
 function submitBrokerJob(endpoint, input, preparedToken) {
   const manifest = readManifest(endpoint);
   const id = createHash3("sha256").update(JSON.stringify([input.ownerToken, input.toolCallId, input.taskIndex])).digest("hex");
   const ready = brokerPath(endpoint, "ready", id);
-  if (fs19.existsSync(ready)) {
+  if (fs18.existsSync(ready)) {
     const previous = readBrokerJob(endpoint, id);
     if (previous.name !== input.name || previous.task.task !== input.task.task)
       throw new Error("Broker submission identity conflicts with existing work.");
@@ -7703,13 +7135,13 @@ function submitBrokerJob(endpoint, input, preparedToken) {
 }
 function readBrokerResult(endpoint, id) {
   const file = brokerPath(endpoint, "results", id);
-  if (!fs19.existsSync(brokerPath(endpoint, "finished", id))) return void 0;
-  const stored = JSON.parse(fs19.readFileSync(file, "utf8"));
+  if (!fs18.existsSync(brokerPath(endpoint, "finished", id))) return void 0;
+  const stored = JSON.parse(fs18.readFileSync(file, "utf8"));
   if (stored.version !== 1 || stored.id !== id) throw new Error("Invalid broker result.");
   return stored.result;
 }
 function persistBrokerResult(endpoint, id, result) {
-  if (fs19.existsSync(brokerPath(endpoint, "finished", id))) return;
+  if (fs18.existsSync(brokerPath(endpoint, "finished", id))) return;
   const compact = compactSingleResultForDurableDetails(result);
   if (!compact.errorMessage && result.stderr && isResultError(result)) compact.errorMessage = result.stderr;
   writeExclusive(brokerPath(endpoint, "results", id), { version: 1, id, result: compact });
@@ -7720,15 +7152,15 @@ async function watchBrokerJob(endpoint, id, signal, onLead, onUpdate) {
   const seen = /* @__PURE__ */ new Set();
   for (; ; ) {
     signal?.throwIfAborted();
-    const leads = path20.join(endpoint.directory, "leads", id);
-    if (onLead && fs19.existsSync(leads)) {
+    const leads = path19.join(endpoint.directory, "leads", id);
+    if (onLead && fs18.existsSync(leads)) {
       const spec = readBrokerJob(endpoint, id);
       const store = openTreeConcurrencyStore(readManifest(endpoint).concurrencyDirectory);
       const parent = store.get(spec.ownerToken);
-      for (const file of fs19.readdirSync(leads)) {
+      for (const file of fs18.readdirSync(leads)) {
         if (!file.endsWith(".json") || seen.has(file)) continue;
         seen.add(file);
-        const event = JSON.parse(fs19.readFileSync(path20.join(leads, file), "utf8"));
+        const event = JSON.parse(fs18.readFileSync(path19.join(leads, file), "utf8"));
         if (!event || typeof event !== "object" || !("message" in event) || typeof event.message !== "string") continue;
         if ("source" in event && event.source === "user") continue;
         if (parent?.status === "running" && parent.pid === process.pid && "ownerPid" in event && event.ownerPid === process.pid)
@@ -7744,7 +7176,7 @@ async function watchBrokerJob(endpoint, id, signal, onLead, onUpdate) {
 }
 function ackBrokerJob(endpoint, id) {
   const file = brokerPath(endpoint, "acks", id);
-  if (!fs19.existsSync(file)) writeExclusive(file, { id, at: Date.now() });
+  if (!fs18.existsSync(file)) writeExclusive(file, { id, at: Date.now() });
 }
 
 // broker/contracts.ts
@@ -7752,23 +7184,23 @@ var BROKER_DIR_ENV = "PI_SUBAGENT_BROKER_DIR";
 var BROKER_SECRET_ENV = "PI_SUBAGENT_BROKER_SECRET";
 
 // broker/commands.ts
-import * as fs20 from "node:fs";
-import * as path21 from "node:path";
-import { createHash as createHash4, createHmac as createHmac2, randomUUID as randomUUID6 } from "node:crypto";
+import * as fs19 from "node:fs";
+import * as path20 from "node:path";
+import { createHash as createHash4, createHmac as createHmac2, randomUUID as randomUUID5 } from "node:crypto";
 import { setTimeout as delay2 } from "node:timers/promises";
 async function commandBrokerJob(endpoint, targetToken, fields) {
   const manifest = readManifest(endpoint);
   const target = openTreeConcurrencyStore(manifest.concurrencyDirectory).get(targetToken);
-  const id = createHash4("sha256").update(randomUUID6()).digest("hex");
+  const id = createHash4("sha256").update(randomUUID5()).digest("hex");
   const request = { id, ordered: true, targetToken, ...fields };
   const mac = createHmac2("sha256", endpoint.secret).update(JSON.stringify(request)).digest("hex");
   commitCommand(endpoint, id, { request, mac });
   if (target?.status === "queued") return true;
-  const reply = path21.join(endpoint.directory, "command-results", `${id}.json`);
+  const reply = path20.join(endpoint.directory, "command-results", `${id}.json`);
   for (; ; ) {
-    if (fs20.existsSync(reply)) {
+    if (fs19.existsSync(reply)) {
       try {
-        return JSON.parse(fs20.readFileSync(reply, "utf8")).accepted === true;
+        return JSON.parse(fs19.readFileSync(reply, "utf8")).accepted === true;
       } catch {
       }
     }
@@ -7791,16 +7223,16 @@ function parseModelSwitch(value) {
 }
 async function sendBrokerLead(endpoint, senderToken, message) {
   readManifest(endpoint);
-  const id = createHash4("sha256").update(randomUUID6()).digest("hex");
+  const id = createHash4("sha256").update(randomUUID5()).digest("hex");
   const request = { id, ordered: true, kind: "lead", senderToken, message };
   const mac = createHmac2("sha256", endpoint.secret).update(JSON.stringify(request)).digest("hex");
   commitCommand(endpoint, id, { request, mac });
-  const reply = path21.join(endpoint.directory, "command-results", `${id}.json`);
+  const reply = path20.join(endpoint.directory, "command-results", `${id}.json`);
   const deadline = Date.now() + 3e4;
   while (Date.now() < deadline) {
-    if (fs20.existsSync(reply)) {
+    if (fs19.existsSync(reply)) {
       try {
-        return JSON.parse(fs20.readFileSync(reply, "utf8")).accepted === true;
+        return JSON.parse(fs19.readFileSync(reply, "utf8")).accepted === true;
       } catch {
       }
     }
@@ -7811,27 +7243,27 @@ async function sendBrokerLead(endpoint, senderToken, message) {
 }
 function syncDirectory(directory) {
   if (process.platform === "win32") return;
-  const fd = fs20.openSync(directory, "r");
+  const fd = fs19.openSync(directory, "r");
   try {
-    fs20.fsyncSync(fd);
+    fs19.fsyncSync(fd);
   } finally {
-    fs20.closeSync(fd);
+    fs19.closeSync(fd);
   }
 }
 function commitCommand(endpoint, id, envelope) {
-  writeExclusive(path21.join(endpoint.directory, "commands", `${id}.json`), envelope);
-  writeExclusive(path21.join(endpoint.directory, "command-ready", `${id}.json`), { id });
-  syncDirectory(path21.join(endpoint.directory, "commands"));
-  syncDirectory(path21.join(endpoint.directory, "command-ready"));
-  const fd = fs20.openSync(path21.join(endpoint.directory, "command-order"), "a", 384);
+  writeExclusive(path20.join(endpoint.directory, "commands", `${id}.json`), envelope);
+  writeExclusive(path20.join(endpoint.directory, "command-ready", `${id}.json`), { id });
+  syncDirectory(path20.join(endpoint.directory, "commands"));
+  syncDirectory(path20.join(endpoint.directory, "command-ready"));
+  const fd = fs19.openSync(path20.join(endpoint.directory, "command-order"), "a", 384);
   try {
     const record4 = `
 ${id}
 `;
-    if (fs20.writeSync(fd, record4) !== Buffer.byteLength(record4)) throw new Error("Incomplete broker order write.");
-    fs20.fsyncSync(fd);
+    if (fs19.writeSync(fd, record4) !== Buffer.byteLength(record4)) throw new Error("Incomplete broker order write.");
+    fs19.fsyncSync(fd);
   } finally {
-    fs20.closeSync(fd);
+    fs19.closeSync(fd);
   }
   syncDirectory(endpoint.directory);
 }
@@ -7839,26 +7271,26 @@ var pending = /* @__PURE__ */ new WeakMap();
 function processBrokerCommands(endpoint, store, handles) {
   let active = pending.get(handles);
   if (!active) pending.set(handles, active = /* @__PURE__ */ new Map());
-  const directory = path21.join(endpoint.directory, "command-ready");
-  if (!fs20.existsSync(directory)) return;
-  const ready = fs20.readdirSync(directory).filter(
-    (file) => /^[a-f0-9]{64}\.json$/.test(file) && !fs20.existsSync(path21.join(endpoint.directory, "command-results", file))
+  const directory = path20.join(endpoint.directory, "command-ready");
+  if (!fs19.existsSync(directory)) return;
+  const ready = fs19.readdirSync(directory).filter(
+    (file) => /^[a-f0-9]{64}\.json$/.test(file) && !fs19.existsSync(path20.join(endpoint.directory, "command-results", file))
   );
-  const orderFile = path21.join(endpoint.directory, "command-order");
-  const log = fs20.existsSync(orderFile) ? fs20.readFileSync(orderFile, "utf8") : "";
+  const orderFile = path20.join(endpoint.directory, "command-order");
+  const log = fs19.existsSync(orderFile) ? fs19.readFileSync(orderFile, "utf8") : "";
   const logged = log.slice(0, log.lastIndexOf("\n") + 1).split("\n").filter((id) => /^[a-f0-9]{64}$/.test(id)).map((id) => `${id}.json`);
   const legacy = ready.filter((file) => {
-    const { request } = JSON.parse(fs20.readFileSync(path21.join(endpoint.directory, "commands", file), "utf8"));
+    const { request } = JSON.parse(fs19.readFileSync(path20.join(endpoint.directory, "commands", file), "utf8"));
     return request.ordered !== true;
   }).sort(
-    (a, b) => fs20.statSync(path21.join(directory, a)).mtimeMs - fs20.statSync(path21.join(directory, b)).mtimeMs || a.localeCompare(b)
+    (a, b) => fs19.statSync(path20.join(directory, a)).mtimeMs - fs19.statSync(path20.join(directory, b)).mtimeMs || a.localeCompare(b)
   );
   const blocked = /* @__PURE__ */ new Set();
   for (const file of /* @__PURE__ */ new Set([...legacy, ...logged])) {
-    if (!fs20.existsSync(path21.join(directory, file))) continue;
-    const reply = path21.join(endpoint.directory, "command-results", file);
-    if (fs20.existsSync(reply)) continue;
-    const { request, mac } = JSON.parse(fs20.readFileSync(path21.join(endpoint.directory, "commands", file), "utf8"));
+    if (!fs19.existsSync(path20.join(directory, file))) continue;
+    const reply = path20.join(endpoint.directory, "command-results", file);
+    if (fs19.existsSync(reply)) continue;
+    const { request, mac } = JSON.parse(fs19.readFileSync(path20.join(endpoint.directory, "commands", file), "utf8"));
     const expected = createHmac2("sha256", endpoint.secret).update(JSON.stringify(request)).digest("hex");
     if (mac !== expected) throw new Error("Invalid broker command credentials.");
     const lead = request.kind === "lead";
@@ -7879,10 +7311,10 @@ function processBrokerCommands(endpoint, store, handles) {
     if (lead) store.markWaiting(target.token, false);
     active.set(target.token, file);
     const finish = (accepted) => {
-      if (!fs20.existsSync(reply)) writeExclusive(reply, { accepted });
+      if (!fs19.existsSync(reply)) writeExclusive(reply, { accepted });
     };
     void Promise.resolve().then(() => {
-      if (fs20.existsSync(reply)) return false;
+      if (fs19.existsSync(reply)) return false;
       const current = store.get(target.token);
       if (!current || ["stopping", "canceled", "released", "rejected", "parking", "suspended", "waking"].includes(current.status) || lead && (current.status !== "running" || store.get(request.senderToken)?.status !== "running"))
         return false;
@@ -8134,19 +7566,17 @@ function consumedIds(ctx) {
   }
   return consumed;
 }
-async function restoreBrokerJobs(state, ctx) {
-  if (state.currentDepth === 0) return false;
+function restoreBrokerJobs(state, ctx) {
+  if (state.currentDepth === 0) return;
   const endpoint = inheritedBrokerEndpoint(), ownerToken = process.env[WORKER_TOKEN_ENV];
-  if (!endpoint || !ownerToken) return false;
+  if (!endpoint || !ownerToken) return;
   const jobs = listBrokerJobs(endpoint).filter((spec) => spec.ownerToken === ownerToken);
   const consumed = consumedIds(ctx);
-  let restored = false;
   for (const spec of jobs) {
     if (consumed.has(spec.id)) {
       ackBrokerJob(endpoint, spec.id);
       continue;
     }
-    restored = true;
     const key = `broker:${spec.id}`;
     if (state.backgroundJobs.has(key)) continue;
     const generation = state.lifecycleGeneration;
@@ -8186,7 +7616,6 @@ async function restoreBrokerJobs(state, ctx) {
       }
     );
   }
-  return restored;
 }
 
 // extension/async-jobs.ts
@@ -8216,7 +7645,7 @@ function emitBackgroundCount(state) {
   }
 }
 function retainCompletionDelivery(state, generation) {
-  const token = randomUUID7();
+  const token = randomUUID6();
   const count = pendingCount(state);
   state.pendingCompletionDeliveries.set(token, generation);
   recordCount(state, count + Number(generation === state.lifecycleGeneration));
@@ -8364,6 +7793,54 @@ function encodeLeadMessage(message) {
   return JSON.stringify({ type: LEAD_MESSAGE_EVENT_TYPE, message }) + "\n";
 }
 
+// storage/worker-stops.ts
+import * as fs20 from "node:fs";
+import { randomUUID as randomUUID7 } from "node:crypto";
+import * as path21 from "node:path";
+function persistWorkerStops(file, names, at = Date.now()) {
+  if (!file || !names.length) return;
+  const directory = `${file}.stops`;
+  fs20.mkdirSync(directory, { recursive: true, mode: 448 });
+  const id = `${at}-${randomUUID7()}`;
+  const candidate = path21.join(directory, `${id}.tmp`);
+  const destination = path21.join(directory, `${id}.json`);
+  const fd = fs20.openSync(candidate, "wx", 384);
+  try {
+    try {
+      fs20.writeFileSync(fd, JSON.stringify({ names: [...new Set(names)], at }));
+      fs20.fsyncSync(fd);
+    } finally {
+      fs20.closeSync(fd);
+    }
+    fs20.renameSync(candidate, destination);
+  } finally {
+    fs20.rmSync(candidate, { force: true });
+  }
+}
+function readWorkerStops(file) {
+  const stops = /* @__PURE__ */ new Map();
+  const directory = `${file}.stops`;
+  let filenames;
+  try {
+    filenames = fs20.readdirSync(directory);
+  } catch (error) {
+    if (isRecord2(error) && error.code === "ENOENT") return stops;
+    throw new Error(`Cannot read worker stop markers at ${directory}.`);
+  }
+  for (const filename of filenames) {
+    if (!filename.endsWith(".json")) continue;
+    try {
+      const event = JSON.parse(fs20.readFileSync(path21.join(directory, filename), "utf8"));
+      if (!isRecord2(event) || typeof event.at !== "number" || !Number.isFinite(event.at) || !Array.isArray(event.names) || !event.names.every((name) => typeof name === "string"))
+        throw new Error("invalid stop marker");
+      for (const name of event.names) stops.set(name, Math.max(stops.get(name) ?? 0, event.at));
+    } catch {
+      throw new Error(`Invalid worker stop marker at ${path21.join(directory, filename)}.`);
+    }
+  }
+  return stops;
+}
+
 // extension/completion.ts
 function explicitlyStopped(state, result) {
   const submittedAt = result.submittedAt ?? result.startedAt;
@@ -8421,7 +7898,7 @@ ${output || "(no output)"}`
     }
   };
   (state.pendingCompletionInterrupts ??= /* @__PURE__ */ new Map()).set(deliveryId, deliver);
-  scheduleSessionTask(state, () => deliver(), 0, false, true);
+  scheduleSessionTask(state, () => deliver(), 0, true);
 }
 
 // runner/launch.ts
@@ -8693,34 +8170,8 @@ function cleanupTempDir(dir) {
   } catch {
   }
 }
-function sessionDirExists(dir) {
-  if (!dir) return false;
-  try {
-    return fs24.existsSync(dir) && fs24.statSync(dir).isDirectory();
-  } catch {
-    return false;
-  }
-}
 
 // runner/result.ts
-function priorDescendantUsage(result) {
-  if (!result) return void 0;
-  if (result.priorDescendantUsageSummary) return { ...result.priorDescendantUsageSummary };
-  const subtree = result.subtreeUsageSummary;
-  if (!subtree) return void 0;
-  const own = result.usage ?? emptyUsage();
-  const descendants = {
-    subagentCount: Math.max(0, subtree.subagentCount - 1),
-    ...subtree.subagentIds ? { subagentIds: subtree.subagentIds.filter((id) => id !== subagentIdentity(result)) } : {},
-    inputTokens: Math.max(0, subtree.inputTokens - own.input),
-    outputTokens: Math.max(0, subtree.outputTokens - own.output),
-    cacheReadTokens: Math.max(0, subtree.cacheReadTokens - own.cacheRead),
-    cacheWriteTokens: Math.max(0, subtree.cacheWriteTokens - own.cacheWrite),
-    costUsd: Math.max(0, subtree.costUsd - own.cost),
-    turns: Math.max(0, subtree.turns - own.turns)
-  };
-  return descendants.subagentCount > 0 || descendants.inputTokens > 0 || descendants.outputTokens > 0 || descendants.costUsd > 0 ? descendants : void 0;
-}
 function appendBoundedStderr(result, text) {
   if (!text) return;
   result.stderr += text;
@@ -8728,14 +8179,6 @@ function appendBoundedStderr(result, text) {
   const omittedNow = result.stderr.length - MAX_CAPTURED_STDERR_CHARS;
   result.stderr = result.stderr.slice(-MAX_CAPTURED_STDERR_CHARS);
   result.stderrTruncatedChars = (result.stderrTruncatedChars ?? 0) + omittedNow;
-}
-function endedWithSyntheticResumeFailure(messages) {
-  const assistants = recordArray(messages).filter((message) => message.role === "assistant");
-  const lastAssistant = assistants.at(-1);
-  if (lastAssistant?.provider !== RESUME_PROVIDER || lastAssistant?.model !== RESUME_MODEL_ID) return false;
-  const handedOffToRealModel = assistants.some((message) => message.provider !== RESUME_PROVIDER);
-  const hasToolCall = recordArray(lastAssistant.content).some((part) => part.type === "toolCall");
-  return !handedOffToRealModel && !hasToolCall;
 }
 
 // runner/worker-process.ts
@@ -8972,8 +8415,8 @@ async function openShellfoxTab(opts) {
   );
   try {
     const file = join23(dir, "launch.json");
-    const { PI_SUBAGENT_CHANNEL: path34, PI_SUBAGENT_KEY: key } = channel.env;
-    await writeFile(file, JSON.stringify({ path: channelPath(path34), key }), { mode: 384 });
+    const { PI_SUBAGENT_CHANNEL: path33, PI_SUBAGENT_KEY: key } = channel.env;
+    await writeFile(file, JSON.stringify({ path: channelPath(path33), key }), { mode: 384 });
     opts.signal.throwIfAborted();
     const tabId = await start(cli, parent, file, opts);
     tab = new ShellfoxTab(cli, tabId, channel, cleanup);
@@ -9167,7 +8610,6 @@ function brokerActivity(endpoint) {
 }
 function failed(spec, error) {
   return {
-    ...spec.initialResult ?? {},
     agent: spec.task.agent,
     agentSource: "unknown",
     task: spec.task.task,
@@ -9178,9 +8620,9 @@ function failed(spec, error) {
     exitCode: 130,
     messages: [],
     stderr: "",
-    usage: spec.initialResult?.usage ?? emptyUsage(),
-    toolCalls: spec.initialResult?.toolCalls ?? {},
-    completedTurns: spec.initialResult?.completedTurns ?? 0,
+    usage: emptyUsage(),
+    toolCalls: {},
+    completedTurns: 0,
     turnInProgress: false,
     liveLog: [],
     stopReason: "aborted",
@@ -9213,7 +8655,6 @@ async function execute(root, spec, controller) {
       sessionRoot: spec.sessionRoot,
       namesFile: spec.namesFile,
       resumeSession: spec.resumeSession,
-      initialResult: spec.initialResult,
       fallbackModel: spec.fallbackModel,
       resumeSettings: spec.resumeSettings,
       intelligence: spec.task.intelligence,
@@ -9811,19 +9252,16 @@ import * as path27 from "node:path";
 import * as fs27 from "node:fs";
 import * as path26 from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-function resolveSessionTarget(callerCwd, sessionDir, resumeSession, namedResume = false) {
+function resolveSessionTarget(callerCwd, sessionDir, resumeSession) {
   const target = {
     cwd: path26.resolve(callerCwd),
     sessionDir: sessionDir ? path26.resolve(callerCwd, sessionDir) : void 0,
     sessionFile: null
   };
-  if (!resumeSession && !namedResume) return target;
+  if (!resumeSession) return target;
   target.sessionFile = target.sessionDir ? latestSessionFile(target.sessionDir) ?? null : null;
-  if (!target.sessionFile) {
-    if (namedResume)
-      throw new Error(`Cannot resume named subagent: no saved session file in ${sessionDir ?? "(missing directory)"}.`);
-    return target;
-  }
+  if (!target.sessionFile)
+    throw new Error(`Cannot resume named subagent: no saved session file in ${sessionDir ?? "(missing directory)"}.`);
   let header;
   for (const line of fs27.readFileSync(target.sessionFile, "utf8").split("\n")) {
     try {
@@ -9860,7 +9298,6 @@ async function runAgentSubprocess(opts) {
     makeDetails,
     sessionDir,
     resumeSession = false,
-    initialResult,
     fallbackModel
   } = opts;
   const agent = agents.find((a) => a.name === agentName) ?? (agents.length === 0 && agentName === DEFAULT_AGENT.name ? DEFAULT_AGENT : void 0);
@@ -9883,30 +9320,25 @@ async function runAgentSubprocess(opts) {
       sessionDir: opts.sessionDir
     };
   }
-  const shouldContinueSession = resumeSession && (!sessionDir || sessionDirExists(sessionDir));
-  const initialMessageCount = initialResult?.messages?.length ?? 0;
   const result = {
     agent: agentName,
     agentSource: agent.source,
     task,
-    name: opts.subagentName ?? initialResult?.name,
-    budget: opts.budget ?? initialResult?.budget,
-    startedAt: initialResult?.startedAt ?? Date.now(),
-    lastActionAt: initialResult?.lastActionAt ?? Date.now(),
+    name: opts.subagentName,
+    budget: opts.budget,
+    startedAt: Date.now(),
+    lastActionAt: Date.now(),
     exitCode: -1,
-    messages: initialResult?.messages ? [...initialResult.messages] : [],
-    stderr: initialResult?.stderr ?? "",
-    usage: initialResult?.usage ? { ...initialResult.usage } : emptyUsage(),
-    toolCalls: initialResult?.toolCalls ? { ...initialResult.toolCalls } : {},
-    model: opts.resumeSettings?.model ?? initialResult?.model ?? agent.model,
+    messages: [],
+    stderr: "",
+    usage: emptyUsage(),
+    toolCalls: {},
+    model: opts.resumeSettings?.model ?? agent.model,
     thinking: opts.resumeSettings?.thinking,
     intelligence: opts.resumeSettings?.intelligence,
-    completedTurns: initialResult?.completedTurns ?? 0,
+    completedTurns: 0,
     turnInProgress: false,
-    liveToolExecutions: initialResult?.liveToolExecutions,
-    liveLog: initialResult?.liveLog ? [...initialResult.liveLog] : [],
-    liveNestedSubagents: initialResult?.liveNestedSubagents ? { ...initialResult.liveNestedSubagents } : void 0,
-    priorDescendantUsageSummary: priorDescendantUsage(initialResult),
+    liveLog: [],
     sessionDir
   };
   const emitUpdate = () => {
@@ -9944,7 +9376,7 @@ async function runAgentSubprocess(opts) {
       emitUpdate();
       return result;
     }
-    const target = resolveSessionTarget(opts.cwd, sessionDir, shouldContinueSession, !!opts.resumeSettings);
+    const target = resolveSessionTarget(opts.cwd, sessionDir, resumeSession);
     const projectTrusted = target.cwd === path27.resolve(opts.cwd) && opts.projectTrusted === true;
     let childOpts = { ...opts, cwd: target.cwd, sessionDir: target.sessionDir, projectTrusted };
     result.sessionDir = target.sessionDir;
@@ -9967,7 +9399,7 @@ async function runAgentSubprocess(opts) {
       promptTmpPath,
       task,
       target.sessionDir,
-      shouldContinueSession,
+      resumeSession,
       fallbackModel,
       opts.rawPrompt === true,
       selection,
@@ -9989,7 +9421,7 @@ ${budgetPrompt(result.budget)}` : taskPrompt;
       opts.settings
     );
     let startupTimedOut = false;
-    let exitCode = -1, parkedOnce = false, startupRetry = 0, attemptMessageCount = initialMessageCount;
+    let exitCode = -1, parkedOnce = false, startupRetry = 0, attemptMessageCount = 0;
     for (let attempt = 0; ; attempt++) {
       startupTimedOut = false;
       const outcome = await runAttempt(
@@ -10009,7 +9441,7 @@ ${budgetPrompt(result.budget)}` : taskPrompt;
         result.idle = true;
         result.exitCode = -1;
         emitUpdate();
-        const saved = resolveSessionTarget(opts.cwd, result.sessionDir, true, true);
+        const saved = resolveSessionTarget(opts.cwd, result.sessionDir, true);
         if (!saved.sessionFile) throw new Error("Cannot resume parked parent: no saved session file.");
         const continuation = buildPiArgs(
           agent,
@@ -10064,16 +9496,10 @@ ${budgetPrompt(result.budget)}` : taskPrompt;
       result.errorMessage = "Subagent was aborted.";
       if (!result.stderr.trim()) result.stderr = "Subagent was aborted.";
     }
-    if (result.exitCode === 0 && shouldContinueSession && result.messages.length <= initialMessageCount) {
+    if (result.exitCode === 0 && resumeSession && result.messages.length === 0) {
       result.exitCode = 1;
       result.stopReason = "error";
       result.errorMessage = "Subagent resume made no progress: resumed subprocess exited without producing any new messages.";
-      if (!result.stderr.trim()) result.stderr = result.errorMessage;
-    }
-    if (result.exitCode === 0 && endedWithSyntheticResumeFailure(result.messages)) {
-      result.exitCode = 1;
-      result.stopReason = "error";
-      result.errorMessage = "Subagent resume failed before the real model continued.";
       if (!result.stderr.trim()) result.stderr = result.errorMessage;
     }
     return result;
@@ -10374,7 +9800,7 @@ var WorkerScheduler = class {
 };
 
 // runner/parallel.ts
-async function executeParallelSubprocess(tasks, agents, defaultCwd, parentDepth, maxDepth, parentAgentStack, preventCycles, signal, onUpdate, makeDetails, resumeResults, getSessionDir, resumeExistingSessions = false, sessionRoot, fallbackModel, onHandleForTask, onTaskDone, extras) {
+async function executeParallelSubprocess(tasks, agents, defaultCwd, parentDepth, maxDepth, parentAgentStack, preventCycles, signal, onUpdate, makeDetails, getSessionDir, resumeExistingSessions = false, sessionRoot, fallbackModel, onHandleForTask, onTaskDone, extras) {
   extras = {
     ...extras,
     settings: extras?.settings ?? loadSubagentSettings(defaultCwd, extras?.projectTrusted === true)
@@ -10419,30 +9845,26 @@ async function executeParallelSubprocess(tasks, agents, defaultCwd, parentDepth,
     usageTree: []
   }) : makeDetails;
   const allResults = tasks.map((t, index) => {
-    const previous = resumeResults?.[index];
-    if (previous && isResultSuccess(previous)) return completed(previous);
     let intelligence;
     try {
       intelligence = extras?.resumeSettings ? extras.resumeSettings[index].intelligence : selectIntelligence(extras?.intelligencePresets, t.intelligence, extras?.settings)?.name;
     } catch {
     }
     return {
-      ...previous ?? {
-        agent: t.agent,
-        agentSource: "unknown",
-        task: t.task,
-        name: extras?.names?.[index],
-        startedAt: Date.now(),
-        lastActionAt: Date.now(),
-        exitCode: -1,
-        messages: [],
-        stderr: "",
-        usage: emptyUsage(),
-        toolCalls: {},
-        completedTurns: 0,
-        turnInProgress: false,
-        liveLog: []
-      },
+      agent: t.agent,
+      agentSource: "unknown",
+      task: t.task,
+      name: extras?.names?.[index],
+      startedAt: Date.now(),
+      lastActionAt: Date.now(),
+      exitCode: -1,
+      messages: [],
+      stderr: "",
+      usage: emptyUsage(),
+      toolCalls: {},
+      completedTurns: 0,
+      turnInProgress: false,
+      liveLog: [],
       intelligence,
       ...extras?.resumeSettings ? { model: extras.resumeSettings[index].model, thinking: extras.resumeSettings[index].thinking } : {}
     };
@@ -10501,17 +9923,7 @@ async function executeParallelSubprocess(tasks, agents, defaultCwd, parentDepth,
       }
     }
     const runTask = async (t, index, taskSignal, treeAdmission) => {
-      const previousResult = resumeResults?.[index];
-      if (previousResult && isResultSuccess(previousResult)) {
-        extras?.onResult?.(index, previousResult);
-        const result2 = allResults[index];
-        progress?.request();
-        return result2;
-      }
-      const savedSessionDir = previousResult?.sessionDir;
-      const savedSessionDirExists = sessionDirExists(savedSessionDir);
-      const shouldResumeThisSession = resumeExistingSessions && (!previousResult || !savedSessionDir || savedSessionDirExists);
-      const sessionDir = shouldResumeThisSession && savedSessionDirExists ? savedSessionDir : getSessionDir?.(index, t);
+      const sessionDir = getSessionDir?.(index, t);
       let result;
       const onLeadMessage = extras?.onLeadMessage;
       try {
@@ -10527,7 +9939,7 @@ async function executeParallelSubprocess(tasks, agents, defaultCwd, parentDepth,
           subagentName: extras?.names?.[index],
           rawPrompt: extras?.rawPrompts === true,
           namesFile: extras?.namesFile,
-          budget: extras?.budgets?.[index] ?? previousResult?.budget,
+          budget: extras?.budgets?.[index],
           parentDepth,
           parentAgentStack,
           maxDepth,
@@ -10537,8 +9949,7 @@ async function executeParallelSubprocess(tasks, agents, defaultCwd, parentDepth,
           signal: taskSignal,
           sessionDir,
           sessionRoot,
-          resumeSession: shouldResumeThisSession && !!sessionDir,
-          initialResult: previousResult,
+          resumeSession: resumeExistingSessions,
           fallbackModel,
           intelligence: t.intelligence,
           intelligencePresets: extras?.intelligencePresets,
@@ -10567,9 +9978,6 @@ async function executeParallelSubprocess(tasks, agents, defaultCwd, parentDepth,
     };
     const scheduler = extras?.scheduler ?? new WorkerScheduler(maxConcurrency);
     const pendingTasks = tasks.map((task, index) => {
-      if (resumeResults?.[index] && isResultSuccess(resumeResults[index])) {
-        return runTask(task, index, new AbortController().signal);
-      }
       const name = extras?.names?.[index] ?? `batch-${crypto.randomUUID()}-${index}`;
       const ticket = scheduler.schedule(name, (taskSignal, admission) => runTask(task, index, taskSignal, admission), {
         signal: batchSignal,
@@ -10712,10 +10120,8 @@ function startedResult(task, name, budget, sessionDir, intelligence) {
 }
 
 // extension/broker-execution.ts
-function assertBrokerLaunchReceipts(state, admissions, cyclic, previous) {
-  if (state.currentDepth > 0 && admissions.some(
-    (status, index) => !cyclic.has(index) && status === "completed" && previous?.[index]?.exitCode !== 0
-  ))
+function assertBrokerLaunchReceipts(state, admissions, cyclic) {
+  if (state.currentDepth > 0 && admissions.some((status, index) => !cyclic.has(index) && status === "completed"))
     throw new Error("The root broker did not durably acknowledge every task. No launch receipt was issued.");
 }
 async function executeBrokerParallel(state, options) {
@@ -10731,7 +10137,7 @@ async function executeBrokerParallel(state, options) {
     if (value !== void 0) settings[env] = value;
   }
   const live = options.tasks.map(
-    (task, index) => options.resumeResults?.[index] ?? startedResult(
+    (task, index) => startedResult(
       task,
       options.extras?.names?.[index],
       options.extras?.budgets?.[index],
@@ -10746,9 +10152,6 @@ async function executeBrokerParallel(state, options) {
     options.onUpdate?.({ content: [], details: details.live([...live]) });
   };
   const tickets = options.tasks.map((task, index) => {
-    const previous = options.resumeResults?.[index];
-    if (previous && isFinishedResult(previous))
-      return { name: previous.name ?? task.agent, promise: Promise.resolve(previous) };
     const name = options.extras?.names?.[index];
     if (!name) {
       const result = {
@@ -10796,12 +10199,11 @@ async function executeBrokerParallel(state, options) {
             maxDepth: state.maxDepth,
             parentAgentStack: state.ancestorAgentStack,
             preventCycles: state.preventCycles,
-            budget: options.extras?.budgets?.[index] ?? options.resumeResults?.[index]?.budget,
+            budget: options.extras?.budgets?.[index],
             sessionDir: options.sessionDirs[index],
             sessionRoot: state.currentSubagentSessionRoot,
             namesFile: state.currentNamesFile,
             resumeSession: options.resumeSession,
-            initialResult: options.resumeResults?.[index],
             fallbackModel: options.fallbackModel,
             resumeSettings: options.extras?.resumeSettings?.[index],
             intelligencePresets: state.intelligencePresets
@@ -10864,7 +10266,7 @@ async function executeBrokerParallel(state, options) {
 }
 
 // extension/execution.ts
-async function executeParallel(state, tasks, agents, defaultCwd, signal, onUpdate, makeDetails, resumeResults, getSessionDir, resumeExistingSessions, fallbackModel, topLevelBaseId, extras) {
+async function executeParallel(state, tasks, agents, defaultCwd, signal, onUpdate, makeDetails, getSessionDir, resumeExistingSessions, fallbackModel, topLevelBaseId, extras) {
   if (state.currentDepth > 0)
     return executeBrokerParallel(state, {
       tasks,
@@ -10873,7 +10275,6 @@ async function executeParallel(state, tasks, agents, defaultCwd, signal, onUpdat
       signal,
       onUpdate,
       makeDetails,
-      resumeResults,
       sessionDirs: tasks.map((_task, index) => getSessionDir(index)),
       resumeSession: resumeExistingSessions,
       fallbackModel,
@@ -10896,7 +10297,6 @@ async function executeParallel(state, tasks, agents, defaultCwd, signal, onUpdat
       signal,
       onUpdate,
       makeDetails("parallel"),
-      resumeResults,
       (index) => getSessionDir(index),
       resumeExistingSessions,
       state.currentSubagentSessionRoot,
@@ -10968,6 +10368,12 @@ ${message}`,
       updateLatestBroadcastTargets(state, void 0);
     }
   }
+}
+
+// extension/models.ts
+function formatModelFlag(model) {
+  if (!model?.id || !model?.provider) return void 0;
+  return `${model.provider}/${model.id}`;
 }
 
 // extension/model-validation.ts
@@ -11064,63 +10470,14 @@ function configuredMessagePrompt(state) {
   return state.configuredToolPrompts.message_agent ?? state.configuredToolPrompts.message_subagent;
 }
 
-// extension/launch-budgets.ts
-import * as path29 from "node:path";
-function sameBudgetTask(a, b) {
-  return a.agent === b.agent && a.task === b.task && a.max_subagents_allowed === b.max_subagents_allowed;
-}
-function launchBudgets(state, toolCallId, taskCount, runnable, plan, sessionDirFor) {
-  const budgets = Array.from({ length: taskCount }, () => void 0);
-  const audience = state.currentDepth === 0 ? "main" : "subagent";
-  if (!plan) {
-    const reserved = reserveSubagentBudgets(
-      ensureBudget(state),
-      toolCallId,
-      runnable.map(({ task }) => task),
-      audience
-    );
-    runnable.forEach(({ index }, position) => budgets[index] = reserved[position]);
-    return budgets;
-  }
-  for (const { index } of runnable) budgets[index] = plan.details?.results[index]?.budget;
-  const missing = runnable.filter(({ index }) => !budgets[index]);
-  if (!missing.length) return budgets;
-  const zeroAllowance = (index) => createBudget(path29.join(sessionDirFor(index), "legacy-budget"), 0);
-  if (plan.tasks.every((task) => getTaskBranchSize(task) === void 0)) {
-    for (const { index } of missing) budgets[index] = zeroAllowance(index);
-    return budgets;
-  }
-  const original = reservedSubagentBudgets(ensureBudget(state), plan.previousToolCallId);
-  if (!original) {
-    const reserved = reserveSubagentBudgets(
-      ensureBudget(state),
-      plan.previousToolCallId,
-      missing.map(({ task }) => task),
-      audience
-    );
-    missing.forEach(({ index }, position) => budgets[index] = reserved[position]);
-    return budgets;
-  }
-  const claimed = new Set(budgets.map((budget) => budget?.directory));
-  for (const { index, task } of missing) {
-    const position = original.tasks.findIndex(
-      (reservedTask, candidate) => sameBudgetTask(reservedTask, task) && !claimed.has(original.children[candidate]?.directory)
-    );
-    const child = original.children[position];
-    budgets[index] = child ?? zeroAllowance(index);
-    if (child) claimed.add(child.directory);
-  }
-  return budgets;
-}
-
 // extension/task-cwd.ts
 import * as fs28 from "node:fs";
 import * as os8 from "node:os";
-import * as path30 from "node:path";
+import * as path29 from "node:path";
 function resolveTaskCwd(baseCwd, requested, index) {
   if (requested === void 0) return void 0;
-  const expanded = requested === "~" ? os8.homedir() : requested.startsWith("~/") ? path30.join(os8.homedir(), requested.slice(2)) : requested;
-  const resolved = path30.resolve(baseCwd, expanded);
+  const expanded = requested === "~" ? os8.homedir() : requested.startsWith("~/") ? path29.join(os8.homedir(), requested.slice(2)) : requested;
+  const resolved = path29.resolve(baseCwd, expanded);
   let isDirectory2 = false;
   try {
     isDirectory2 = fs28.statSync(resolved).isDirectory();
@@ -11128,7 +10485,7 @@ function resolveTaskCwd(baseCwd, requested, index) {
   }
   if (!isDirectory2)
     throw new SubagentBudgetError(`tasks[${index}].cwd is not a directory: ${resolved}. No slots were reserved.`);
-  return resolved === path30.resolve(baseCwd) ? void 0 : resolved;
+  return resolved === path29.resolve(baseCwd) ? void 0 : resolved;
 }
 
 // extension/launch-tool.ts
@@ -11147,16 +10504,7 @@ function registerSubagentsTool(state) {
     description: state.configuredToolPrompts[SUBAGENT_TOOL_NAME] ?? getSubagentsToolDescription(hasAgentTypes, allowCwd),
     parameters: parameters3,
     prepareArguments(args) {
-      return validatePreparedArguments(
-        parameters3,
-        prepareRecoveryArguments(
-          prepareIntelligenceArguments(args, "tasks"),
-          state.pendingResumePlans,
-          state.intelligencePresets,
-          state.settings,
-          hasAgentTypes
-        )
-      );
+      return validatePreparedArguments(parameters3, prepareIntelligenceArguments(args, "tasks"));
     },
     async execute(toolCallId, params, signal, _onUpdate, ctx) {
       const toolResult = await (async () => {
@@ -11191,7 +10539,7 @@ Available agents: ${formatAgentNames(agents)}`
               );
             }
           }
-          const parentModel = formatModelFlag(getParentModelForSubagent(state, ctx));
+          const parentModel = formatModelFlag(ctx.model);
           assertLaunchModels(
             ctx.modelRegistry,
             tasks.map((task) => {
@@ -11267,47 +10615,26 @@ Set ${SUBAGENT_CONFIRM_PROJECT_AGENTS_ENV}=false or =session only if this reposi
               };
             }
           }
-          const boundPlan = state.recoveryPlansByToolCallId?.get(toolCallId) ?? getPreparedRecoveryPlan(params);
-          const resumePlanIndex = boundPlan ? state.pendingResumePlans.indexOf(boundPlan) : findRecoveryPlanIndex(
-            tasks,
-            state.pendingResumePlans,
-            state.intelligencePresets,
-            state.settings,
-            hasAgentTypes
-          );
-          if (boundPlan && (resumePlanIndex < 0 || findRecoveryPlanIndex(tasks, [boundPlan], state.intelligencePresets, state.settings, hasAgentTypes) < 0)) {
-            throw new Error("Subagent recovery plan is no longer pending or its arguments have changed.");
-          }
-          const resumePlan = resumePlanIndex >= 0 ? state.pendingResumePlans[resumePlanIndex] : null;
-          if (resumePlan) {
-            tasks.forEach((task, index) => {
-              if (!hasAgentTypes) task.agent = resumePlan.tasks[index].agent;
-              if (!agents.some((agent) => agent.name === task.agent)) {
-                agents.push({ ...DEFAULT_AGENT, name: task.agent });
-              }
-            });
-          }
           if (launchGeneration !== state.lifecycleGeneration || signal?.aborted)
             throw new SubagentBudgetError("Launch canceled or session changed. No slots were reserved.");
-          const sessionDirFor = (index) => resumePlan?.details?.results[index]?.sessionDir ?? getSessionDirForTask(
-            state,
-            resumePlan?.previousToolCallId ?? toolCallId,
-            resumePlan?.taskIndexes?.[index] ?? index
-          );
+          const sessionDirFor = (index) => getSessionDirForTask(state, toolCallId, index);
           const runnable = tasks.map(({ agent, task, max_subagents_allowed }, index) => ({
             index,
             task: { agent, task, max_subagents_allowed }
           })).filter(
             ({ task, index }) => !cyclicTaskIndexes.has(index) && agents.some((agent) => agent.name === task.agent)
           );
-          const budgets = launchBudgets(state, toolCallId, tasks.length, runnable, resumePlan, sessionDirFor);
-          if (resumePlanIndex >= 0) state.pendingResumePlans.splice(resumePlanIndex, 1);
-          state.recoveryPlansByToolCallId?.delete(toolCallId);
-          const names = tasks.map(
-            (_task, index) => resumePlan?.details?.results[index]?.name
+          const reserved = reserveSubagentBudgets(
+            ensureBudget(state),
+            toolCallId,
+            runnable.map(({ task }) => task),
+            state.currentDepth === 0 ? "main" : "subagent"
           );
+          const budgets = tasks.map(() => void 0);
+          runnable.forEach(({ index }, position) => budgets[index] = reserved[position]);
+          const names = tasks.map(() => void 0);
           if (state.currentNamesFile) {
-            const pendingAllocation = tasks.map((task, index) => ({ task, index })).filter(({ index }) => !cyclicTaskIndexes.has(index) && !names[index]);
+            const pendingAllocation = tasks.map((task, index) => ({ task, index })).filter(({ index }) => !cyclicTaskIndexes.has(index));
             if (pendingAllocation.length > 0) {
               try {
                 const allocated = await allocateSubagentNames(
@@ -11320,12 +10647,7 @@ Set ${SUBAGENT_CONFIRM_PROJECT_AGENTS_ENV}=false or =session only if this reposi
                       agent: task.agent,
                       task: task.task,
                       budget: budgets[index],
-                      ...resolveLaunchModelSettings(
-                        agentConfig ?? {},
-                        formatModelFlag(getParentModelForSubagent(state, ctx)),
-                        preset,
-                        state.settings
-                      ),
+                      ...resolveLaunchModelSettings(agentConfig ?? {}, parentModel, preset, state.settings),
                       tools: agentConfig?.tools,
                       sessionDir: sessionDirFor(index)
                     };
@@ -11359,10 +10681,9 @@ Set ${SUBAGENT_CONFIRM_PROJECT_AGENTS_ENV}=false or =session only if this reposi
               jobSignal,
               trackedOnUpdate,
               makeDetails,
-              resumePlan?.details?.results,
               sessionDirFor,
-              !!resumePlan,
-              formatModelFlag(getParentModelForSubagent(state, ctx)),
+              false,
+              parentModel,
               topLevelBaseId,
               {
                 jobId: toolCallId,
@@ -11374,7 +10695,7 @@ Set ${SUBAGENT_CONFIRM_PROJECT_AGENTS_ENV}=false or =session only if this reposi
               }
             )
           );
-          assertBrokerLaunchReceipts(state, admissions, cyclicTaskIndexes, resumePlan?.details?.results);
+          assertBrokerLaunchReceipts(state, admissions, cyclicTaskIndexes);
           return launchReceipt(
             tasks,
             names,
@@ -11414,7 +10735,7 @@ ${err.stack}` : "";
 
 // extension/message-tool.ts
 import * as fs29 from "node:fs";
-import * as path31 from "node:path";
+import * as path30 from "node:path";
 import { Text as Text2 } from "@earendil-works/pi-tui";
 
 // ui/detail-budget.ts
@@ -11432,7 +10753,7 @@ function detailBudgetLine(budget) {
 }
 
 // extension/expand-command.ts
-import { statSync as statSync15 } from "node:fs";
+import { statSync as statSync14 } from "node:fs";
 
 // ui/detail-async.ts
 function validResults(details) {
@@ -12620,15 +11941,15 @@ function getActivitySnapshot(state, now = Date.now()) {
     return previous.entries;
   const firstSeen = /* @__PURE__ */ new Map();
   const entries = /* @__PURE__ */ new Map();
-  const add = (path34, topLevelId, startedAt, idle = false) => {
-    const name = path34.at(-1) || "worker";
+  const add = (path33, topLevelId, startedAt, idle = false) => {
+    const name = path33.at(-1) || "worker";
     const key = name;
     const start2 = startedAt ?? (previous?.generation === state.lifecycleGeneration ? previous.firstSeen.get(key) : void 0) ?? now;
     firstSeen.set(key, start2);
     entries.set(key, {
       name,
-      path: path34,
-      depth: path34.length - 1,
+      path: path33,
+      depth: path33.length - 1,
       topLevelId,
       startedAt: start2,
       status: idle ? "idle" : "running"
@@ -12640,9 +11961,9 @@ function getActivitySnapshot(state, now = Date.now()) {
   const brokerNames = new Set(broker.map((worker) => worker.name));
   for (const target of targets) {
     if (!state.activeSubagents.has(target.topLevelId) || target.restPath.length === 0) continue;
-    const path34 = target.display.split(" > ");
-    if (endpoint && !brokerNames.has(path34.at(-1))) continue;
-    add(path34, target.topLevelId, target.startedAt, target.idle);
+    const path33 = target.display.split(" > ");
+    if (endpoint && !brokerNames.has(path33.at(-1))) continue;
+    add(path33, target.topLevelId, target.startedAt, target.idle);
   }
   for (const [id, active] of state.activeSubagents) {
     const target = roots2.get(id);
@@ -12657,9 +11978,9 @@ function getActivitySnapshot(state, now = Date.now()) {
     [...entries.values()].filter((entry) => entry.depth === 0).map((entry) => [entry.name, entry.topLevelId])
   );
   for (const worker of broker) {
-    const path34 = worker.path.length ? worker.path : [worker.name];
-    const id = topLevelIds.get(path34[0]) ?? entries.get(worker.name)?.topLevelId ?? -1;
-    add(path34, id, worker.startedAt, worker.idle);
+    const path33 = worker.path.length ? worker.path : [worker.name];
+    const id = topLevelIds.get(path33[0]) ?? entries.get(worker.name)?.topLevelId ?? -1;
+    add(path33, id, worker.startedAt, worker.idle);
   }
   const sorted = [...entries.values()].sort(
     (a, b) => a.depth - b.depth || a.topLevelId - b.topLevelId || a.name.localeCompare(b.name)
@@ -12679,7 +12000,7 @@ function getActivitySnapshot(state, now = Date.now()) {
 // extension/expand-command.ts
 var registryCache = /* @__PURE__ */ new WeakMap();
 function fileSignature(file) {
-  const stat = statSync15(file);
+  const stat = statSync14(file);
   return `${stat.mtimeMs}:${stat.size}`;
 }
 function resolveDetailSessionDir(state, record4) {
@@ -13258,7 +12579,7 @@ function registerMessageAgentTool(state) {
         if ("error" in marker) throw new Error(marker.error);
         marked = true;
         checkCurrent();
-        const budget = resolution.record.budget ?? createBudget(path31.join(resolution.record.sessionDir, "legacy-budget"), 0);
+        const budget = resolution.record.budget ?? createBudget(path30.join(resolution.record.sessionDir, "legacy-budget"), 0);
         overrideBudget(budget);
         const settings = preset ?? original;
         await updateNameRecord(namesFile, name, { lastResumePrompt: message, ...settings });
@@ -13294,7 +12615,6 @@ function registerMessageAgentTool(state) {
                 if (generation === state.lifecycleGeneration) trackedOnUpdate(partial);
               },
               makeDetails,
-              void 0,
               () => resolution.sessionDir,
               true,
               void 0,
@@ -13501,9 +12821,9 @@ function registerStopSubagentTool(state) {
         const stoppedNames = stopped.stoppedNames;
         let warning;
         try {
-          await markStoppedNames(state.currentNamesFile, stoppedNames);
+          persistWorkerStops(state.currentNamesFile, stoppedNames);
         } catch (error) {
-          warning = `Workers were stopped, but saving recovery stop markers failed: ${error instanceof Error ? error.message : String(error)}`;
+          warning = `Workers were stopped, but saving stop markers failed: ${error instanceof Error ? error.message : String(error)}`;
         }
         const isError = !!warning || statuses.some(({ status }) => status === "unknown" || status === "error");
         if (isError) state.forcedErrorToolCallIds.add(toolCallId);
@@ -13646,9 +12966,9 @@ function registerTools(state) {
 
 // extension/worker.ts
 function registerWorker(state) {
-  const path34 = process.env.PI_SUBAGENT_CHANNEL;
+  const path33 = process.env.PI_SUBAGENT_CHANNEL;
   const key = process.env.PI_SUBAGENT_KEY;
-  if (!state.workerConnection && (!path34 || !key) || state.currentDepth <= 0) return;
+  if (!state.workerConnection && (!path33 || !key) || state.currentDepth <= 0) return;
   delete process.env.PI_SUBAGENT_CHANNEL;
   delete process.env.PI_SUBAGENT_KEY;
   const { pi } = state;
@@ -13714,7 +13034,7 @@ function registerWorker(state) {
   function start2(ctx) {
     if (socket) return;
     const previous = state.workerConnection;
-    const client = previous?.client ?? (path34 ? connect(channelPath(path34)) : void 0);
+    const client = previous?.client ?? (path33 ? connect(channelPath(path33)) : void 0);
     if (!client) return;
     state.workerConnection = { client, epoch, pending: pending2 };
     socket = client;
@@ -13790,7 +13110,7 @@ function registerWorker(state) {
 // storage/save-settings.ts
 import { getAgentDir as getAgentDir5 } from "@earendil-works/pi-coding-agent";
 import * as fs30 from "node:fs";
-import * as path32 from "node:path";
+import * as path31 from "node:path";
 function decode(value, type) {
   if (type === "shellfox" && isShellfoxMode(value)) return value;
   if (type === "string" && value.trim()) return value;
@@ -13808,8 +13128,8 @@ function decode(value, type) {
 }
 function saveSubagentSettings(cwd, scope, settings) {
   if (scope !== "project" && scope !== "global") throw new Error("Invalid settings scope.");
-  const file = scope === "project" ? findProjectConfig(cwd) ?? path32.resolve(cwd, ".pi", PI_SUBAGENT_CONFIG_FILE) : path32.join(getAgentDir5(), PI_SUBAGENT_CONFIG_FILE);
-  const sourceFile = scope === "global" && !fs30.existsSync(file) ? path32.join(path32.dirname(file), PI_SUBAGENTS_CONFIG_FILE) : file;
+  const file = scope === "project" ? findProjectConfig(cwd) ?? path31.resolve(cwd, ".pi", PI_SUBAGENT_CONFIG_FILE) : path31.join(getAgentDir5(), PI_SUBAGENT_CONFIG_FILE);
+  const sourceFile = scope === "global" && !fs30.existsSync(file) ? path31.join(path31.dirname(file), PI_SUBAGENTS_CONFIG_FILE) : file;
   let config = {};
   let source;
   try {
@@ -13839,7 +13159,7 @@ function saveSubagentSettings(cwd, scope, settings) {
       throw new Error(`Cannot save settings to "${file}": ${group} must be an object.`);
     config[group] = { ...section, [key]: value };
   }
-  fs30.mkdirSync(path32.dirname(file), { recursive: true });
+  fs30.mkdirSync(path31.dirname(file), { recursive: true });
   fs30.writeFileSync(file, `${JSON.stringify(config, null, 2)}
 `, "utf8");
   return file;
@@ -14006,18 +13326,6 @@ var SESSION_CONTROLS = [
     description: "Stop a worker from delegating back to an agent type already in its chain",
     defaultValue: "true",
     choices: ["on", "off"]
-  },
-  {
-    name: "auto-resume",
-    env: "PI_SUBAGENT_DISABLE_RESUME",
-    description: "Offer to recover interrupted workers when opening a session, always after confirmation",
-    choiceHints: {
-      on: "Ask yes or no when opening a session; never recover on tree navigation",
-      off: "Do not automatically recover unfinished tasks; named resumes still work"
-    },
-    defaultValue: "false",
-    choices: ["on", "off"],
-    inverted: true
   },
   {
     name: "intelligence",
@@ -14222,16 +13530,12 @@ function registerSettingsCommands(state) {
 // extension/events.ts
 function registerSessionEvents(state) {
   registerAsyncDeliveryEvents(state);
-  state.pi.on("session_tree", async (_event, ctx) => {
+  state.pi.on("session_tree", (_event, ctx) => {
     state.latestSessionCtx = ctx;
     updateCombinedUsageStatus(state, ctx);
-    state.resumeEpoch = (state.resumeEpoch ?? 0) + 1;
-    state.pendingInteractiveResumePrompt = null;
-    await restoreModelAfterResumeFailure(state, ctx);
   });
-  state.pi.on("agent_end", async (_event, ctx) => {
+  state.pi.on("agent_end", (_event, ctx) => {
     updateCombinedUsageStatus(state, ctx);
-    await restoreModelAfterResumeFailure(state);
   });
   state.pi.on("message_end", (_event, ctx) => {
     state.latestSessionCtx = ctx;
@@ -14251,26 +13555,6 @@ function registerSessionEvents(state) {
       updateCombinedUsageStatus(state, ctx);
       scheduleSessionTask(state, () => updateCombinedUsageStatus(state, ctx), 0);
     }
-  });
-  state.pi.on("resources_discover", (_event, ctx) => {
-    const prompt = state.pendingInteractiveResumePrompt;
-    if (!prompt) return;
-    state.pendingInteractiveResumePrompt = null;
-    const resumeEpoch = state.resumeEpoch ?? 0;
-    scheduleSessionTask(
-      state,
-      () => {
-        if (resumeEpoch !== (state.resumeEpoch ?? 0)) return;
-        try {
-          sendAutomaticResumePrompt(state, prompt);
-        } catch (err) {
-          console.error("[pi-subagent] Failed to start deferred resume turn:", err);
-          void restoreModelAfterResumeFailure(state, ctx);
-        }
-      },
-      RESUME_INTERACTIVE_DELAY_MS,
-      true
-    );
   });
   state.pi.on("input", async (event, ctx) => {
     const isEnvelope = decodeNestedBroadcast(event.text) !== null;
@@ -14320,9 +13604,7 @@ function installEditorEscapeHook(ctx, reason, beforeEscape) {
 // extension/interrupt.ts
 var LIVE_TREE_STATUSES = /* @__PURE__ */ new Set(["queued", "running", "parking", "suspended", "waking", "stopping"]);
 function registerSubagentInterrupt(state) {
-  let startingResume;
   let userBash;
-  const resumeCanceled = (pending2) => pending2.interruptEpoch !== (state.interruptEpoch ?? 0) || pending2.resumeEpoch !== (state.resumeEpoch ?? 0);
   const escapeBelongsToBash = (ctx) => {
     if (ctx.ui.getEditorText().trimStart().startsWith("!")) return true;
     if (!userBash) return false;
@@ -14338,7 +13620,6 @@ function registerSubagentInterrupt(state) {
     return true;
   };
   state.onSessionReadyForInterrupt = (ctx, reason) => {
-    startingResume = void 0;
     userBash = void 0;
     if (ctx.mode !== "tui" || state.currentDepth !== 0) return;
     installEditorEscapeHook(ctx, reason, () => {
@@ -14353,27 +13634,8 @@ function registerSubagentInterrupt(state) {
     if (!event.aborted || !state.sessionActive) return;
     for (const replay of [...state.pendingCompletionInterrupts.values()]) replay("quiet");
   });
-  state.pi.on("input", (event) => {
-    const pending2 = state.pendingAutomaticResume;
-    if (pending2 && event.source === "extension" && event.text === pending2.prompt && resumeCanceled(pending2)) {
-      state.pendingAutomaticResume = void 0;
-      return { action: "handled" };
-    }
-  });
-  state.pi.on("before_agent_start", (event) => {
-    const pending2 = state.pendingAutomaticResume;
-    startingResume = event.messageType === "user" && pending2 && event.prompt === pending2.prompt ? pending2 : void 0;
-    if (startingResume) state.pendingAutomaticResume = void 0;
-  });
-  state.pi.on("agent_start", (_event, ctx) => {
-    const pending2 = startingResume;
-    startingResume = void 0;
-    if (pending2 && resumeCanceled(pending2)) ctx.abort();
-  });
   state.pi.on("session_shutdown", () => {
-    startingResume = void 0;
     userBash = void 0;
-    state.pendingAutomaticResume = void 0;
   });
 }
 function stopAllSubagentWork(state, ctx) {
@@ -14382,7 +13644,7 @@ function stopAllSubagentWork(state, ctx) {
   const scheduler = cachedSchedulerFor(state);
   const deliveries = [...state.pendingCompletionDeliveries.keys()];
   const names = /* @__PURE__ */ new Set();
-  let hasWork = !!(state.backgroundJobs.size || state.activeSubagents.size || deliveries.length || state.pendingResumePlans.length || state.pendingInteractiveResumePrompt || state.pendingAutomaticResume);
+  let hasWork = !!(state.backgroundJobs.size || state.activeSubagents.size || deliveries.length);
   const errors = [];
   const attempt = (operation) => {
     try {
@@ -14394,8 +13656,6 @@ function stopAllSubagentWork(state, ctx) {
   for (const entry of scheduler?.snapshot() ?? []) names.add(entry.name);
   for (const worker of state.activeSubagents.values()) if (worker.name) names.add(worker.name);
   for (const job of state.backgroundJobs.values()) for (const name of job.names) names.add(name);
-  for (const plan of state.pendingResumePlans)
-    for (const result of plan.details?.results ?? []) if (result.name) names.add(result.name);
   attempt(() => {
     for (const entry of scheduler?.treeStore?.snapshot() ?? [])
       if (LIVE_TREE_STATUSES.has(entry.status)) names.add(entry.name);
@@ -14404,9 +13664,6 @@ function stopAllSubagentWork(state, ctx) {
   if (!hasWork && !errors.length) return;
   let stopped = [...names].map((name) => ({ name, status: "stopped" }));
   try {
-    state.pendingInteractiveResumePrompt = null;
-    state.pendingResumePlans = [];
-    clearSyntheticResumeState(state);
     attempt(() => {
       if (!names.size) return;
       const result = stopBranches(state, [...names]);
@@ -14425,7 +13682,6 @@ function stopAllSubagentWork(state, ctx) {
       attempt(() => state.pendingCompletionInterrupts?.get(id)?.("stopped"));
       releaseCompletionDelivery(state, id, generation);
     }
-    void restoreModelAfterResumeFailure(state, ctx);
     attempt(() => reportStop(state, stopped));
     if (errors.length) ctx.ui.notify(`Failed to stop some subagent work: ${errors.join("; ")}`, "error");
   }
@@ -14721,137 +13977,6 @@ ${stopGuidance}${external}`
   });
 }
 
-// extension/provider.ts
-import { createFauxCore, createProvider, fauxAssistantMessage, fauxToolCall, lazyStream } from "@earendil-works/pi-ai";
-function mergeProviderHeaders(base, override) {
-  const merged = /* @__PURE__ */ new Map();
-  for (const headers of [base, override]) {
-    for (const [name, value] of Object.entries(headers ?? {})) {
-      const key = name.toLowerCase();
-      if (value === null) merged.delete(key);
-      else merged.set(key, [name, value]);
-    }
-  }
-  return merged.size > 0 ? Object.fromEntries(merged.values()) : void 0;
-}
-function streamWithRealModelFallback(state, context, options, fallback, expectedGeneration = state.lifecycleGeneration) {
-  if (!fallback || !state.resumeModelRegistry) return null;
-  const registry = state.resumeModelRegistry;
-  return lazyStream(fallback, async () => {
-    if (!state.sessionActive || expectedGeneration !== state.lifecycleGeneration) {
-      throw new Error("Subagent resume fallback was cancelled by session replacement.");
-    }
-    const provider = registry.getProvider?.(fallback.provider);
-    if (!provider || provider.id === RESUME_PROVIDER) {
-      throw new Error(`Subagent resume fallback provider is unavailable: ${fallback.provider}.`);
-    }
-    const [providerResolution, modelResolution] = await Promise.all([
-      registry.getProviderAuth?.(fallback.provider),
-      registry.getApiKeyAndHeaders?.(fallback)
-    ]);
-    if (!state.sessionActive || expectedGeneration !== state.lifecycleGeneration) {
-      throw new Error("Subagent resume fallback was cancelled by session replacement.");
-    }
-    if (!providerResolution || !modelResolution?.ok) {
-      throw new Error(
-        modelResolution && !modelResolution.ok ? modelResolution.error : `Provider is not configured: ${fallback.provider}`
-      );
-    }
-    const providerAuth = providerResolution.auth ?? {};
-    const requestModel = providerAuth.baseUrl ? { ...fallback, baseUrl: providerAuth.baseUrl } : fallback;
-    const requestOptions = {
-      ...options,
-      // Model-aware resolution includes configured/model headers. Never
-      // forward the synthetic provider's no-op credential.
-      apiKey: modelResolution.apiKey,
-      headers: mergeProviderHeaders(modelResolution.headers, options?.headers),
-      env: {
-        ...providerResolution.env ?? {},
-        ...modelResolution.env ?? {},
-        ...options?.env ?? {}
-      }
-    };
-    return provider.streamSimple(requestModel, context, requestOptions);
-  });
-}
-function registerResumeProvider(state) {
-  const resumeCore = createFauxCore({
-    api: "openai-responses",
-    provider: RESUME_PROVIDER,
-    models: [RESUME_MODEL_DEF]
-  });
-  const resumeProvider = createProvider({
-    id: RESUME_PROVIDER,
-    name: "Pi Subagent Resume",
-    auth: {
-      apiKey: {
-        name: "Internal synthetic resume provider",
-        async resolve() {
-          return {
-            auth: { apiKey: "pi-subagent-resume-noop-key" },
-            source: "internal synthetic provider"
-          };
-        }
-      }
-    },
-    models: resumeCore.models,
-    api: {
-      stream: resumeCore.stream,
-      streamSimple: (model, context, options) => {
-        const resume = state.resumeState;
-        const expectedGeneration = state.lifecycleGeneration;
-        const plans = resume.plans.length > 0 ? resume.plans : state.pendingResumePlans;
-        const totalTaskCount = plans.reduce((sum, plan) => sum + plan.tasks.length, 0);
-        const phase = resume.phase;
-        const triggerMatches = resume.trigger === "nextRequest" || (totalTaskCount > 0 ? isSyntheticResumePrompt(context, totalTaskCount) : false);
-        if (plans.length > 0 && phase === "tool" && triggerMatches) {
-          resume.phase = "final";
-          const recoveryPlans = state.recoveryPlansByToolCallId ??= /* @__PURE__ */ new Map();
-          const toolCalls = plans.map((plan, index) => {
-            const id = `resume_subagent_${Date.now()}_${index}`;
-            recoveryPlans.set(id, plan);
-            return fauxToolCall(
-              SUBAGENT_TOOL_NAME,
-              {
-                tasks: normalizeRecoveryIntelligence(plan.tasks, state.intelligencePresets).map((task) => ({
-                  ...task
-                }))
-              },
-              { id }
-            );
-          });
-          resumeCore.setResponses([() => fauxAssistantMessage(toolCalls, { stopReason: "toolUse" })]);
-          const stream = resumeCore.streamSimple(model, context, options);
-          void stream.result().catch(() => {
-          }).finally(() => {
-            void restoreVisibleModelForResume(state, expectedGeneration);
-          });
-          return stream;
-        }
-        const fallback = streamWithRealModelFallback(
-          state,
-          context,
-          options,
-          state.modelToRestoreAfterResume ?? state.lastRestorableModel,
-          expectedGeneration
-        );
-        if (fallback) {
-          void restoreVisibleModelForResume(state, expectedGeneration);
-          return fallback;
-        }
-        if (!(plans.length > 0 && phase === "tool")) {
-          resume.plans = [];
-          resume.phase = "tool";
-        }
-        const errorText = "Subagent resume failed: synthetic resume provider was invoked without a valid resume plan.";
-        resumeCore.setResponses([() => fauxAssistantMessage([], { stopReason: "error", errorMessage: errorText })]);
-        return resumeCore.streamSimple(model, context, options);
-      }
-    }
-  });
-  state.pi.registerProvider(resumeProvider);
-}
-
 // extension/state.ts
 function createExtensionState(pi) {
   const config = loadPiSubagentsConfig();
@@ -14864,24 +13989,20 @@ function createExtensionState(pi) {
     disabled,
     canDelegate: !disabled && depth.canDelegate,
     configuredToolPrompts: config.toolPrompts,
-    pendingInteractiveResumePrompt: null,
     lifecycleGeneration: 0,
     sessionActive: false,
     scheduledTasks: /* @__PURE__ */ new Set(),
-    resumeState: { plans: [], phase: "tool", trigger: "resumePrompt" },
     maxTasksPerCall: parseNonNegativeInt(configuredEnv(SUBAGENT_MAX_TASKS_PER_CALL_ENV, config.settings)) ?? DEFAULT_MAX_TASKS_PER_CALL,
     discoveredAgents: [],
     currentSessionId: "ephemeral",
     currentSubagentSessionRoot: "",
     currentNamesFile: "",
     currentOwnerId: "ephemeral",
-    pendingResumePlans: [],
     approvedProjectAgentDirsForSession: /* @__PURE__ */ new Set(),
     backgroundJobs: /* @__PURE__ */ new Map(),
     pendingCompletionDeliveries: /* @__PURE__ */ new Map(),
     pendingCompletionInterrupts: /* @__PURE__ */ new Map(),
     interruptEpoch: 0,
-    resumeEpoch: 0,
     activeSubagents: /* @__PURE__ */ new Map(),
     activeResumeNames: /* @__PURE__ */ new Set(),
     forcedErrorToolCallIds: /* @__PURE__ */ new Set(),
@@ -14985,79 +14106,7 @@ function adoptReloadHandoff(state, reason, sessionId) {
 }
 
 // extension/session-start.ts
-import * as path33 from "node:path";
-
-// extension/resume-offer.ts
-async function maybeOfferSubagentResume(state, ctx) {
-  if (!ctx.hasUI || state.currentDepth > 0) return;
-  const generation = state.lifecycleGeneration;
-  const interruptEpoch = state.interruptEpoch ?? 0;
-  const resumeEpoch = state.resumeEpoch ?? 0;
-  const canceled = () => generation !== state.lifecycleGeneration || interruptEpoch !== (state.interruptEpoch ?? 0) || resumeEpoch !== (state.resumeEpoch ?? 0);
-  const restorableModel = getRestorableModel(ctx, state.settings);
-  if (restorableModel) {
-    state.lastRestorableModel = restorableModel;
-    state.resumeModelRegistry = ctx.modelRegistry;
-  }
-  const plans = findLatestResumableSubagentCalls(ctx);
-  if (plans.length === 0) return;
-  const totalTaskCount = plans.reduce((sum, plan) => sum + plan.tasks.length, 0);
-  const shouldResume = await ctx.ui.confirm(
-    "Resume subagents?",
-    `Resume ${totalTaskCount} interrupted subagent${totalTaskCount === 1 ? "" : "s"} from saved sessions?
-
-${recoveryWorkerLabels(
-      plans
-    ).map((label) => `- ${label}`).join("\n")}`
-  );
-  if (canceled()) return;
-  if (shouldResume !== true) {
-    if (ctx.model?.provider === RESUME_PROVIDER) {
-      if (restorableModel) {
-        await state.pi.setModel(restorableModel);
-      } else {
-        ctx.ui.notify(
-          `Subagent resume was declined, but the current model is the synthetic resume model and no real fallback model is available. Select a real model before continuing, or set ${SUBAGENT_FALLBACK_MODEL_ENV2}=provider/model.`,
-          "error"
-        );
-      }
-    }
-    return;
-  }
-  if (!restorableModel && ctx.model?.provider === RESUME_PROVIDER) {
-    ctx.ui.notify(
-      `Cannot resume subagents while on the synthetic resume model because no real fallback model is available. Select a real model or set ${SUBAGENT_FALLBACK_MODEL_ENV2}=provider/model.`,
-      "error"
-    );
-    return;
-  }
-  state.pendingResumePlans = [...plans];
-  state.resumeState.plans = [...plans];
-  state.resumeState.phase = "tool";
-  const injectOnNextRequest = isRpcMode(process.argv) || hasCliInitialPrompt(process.argv);
-  state.resumeState.trigger = injectOnNextRequest ? "nextRequest" : "resumePrompt";
-  state.modelToRestoreAfterResume = restorableModel ?? ctx.model;
-  state.resumeModelRegistry = ctx.modelRegistry;
-  ensureSubagentToolActive(state.pi);
-  const resumeModel = ctx.modelRegistry.find(RESUME_PROVIDER, RESUME_MODEL_ID);
-  const switched = resumeModel && await state.pi.setModel(resumeModel);
-  if (canceled()) {
-    if (generation === state.lifecycleGeneration && restorableModel) await state.pi.setModel(restorableModel);
-    return;
-  }
-  if (!switched) {
-    ctx.ui.notify("Failed to switch to synthetic subagent resume model.", "error");
-    await restoreModelAfterResumeFailure(state, ctx);
-    return;
-  }
-  if (injectOnNextRequest) {
-    ctx.ui.notify(`Resuming ${totalTaskCount} subagents...`, "info");
-  } else {
-    state.pendingInteractiveResumePrompt = `Resuming ${totalTaskCount} subagents...`;
-  }
-}
-
-// extension/session-start.ts
+import * as path32 from "node:path";
 function registerSessionLifecycle(state) {
   state.pi.on("session_start", async (event, ctx) => {
     const replay = adoptReloadHandoff(state, event.reason, ctx.sessionManager.getSessionId?.() ?? "ephemeral");
@@ -15097,13 +14146,12 @@ function registerSessionLifecycle(state) {
     state.disabled = subagentDisabled(process.env, state.settings);
     state.canDelegate = !state.disabled && state.canDelegate;
     state.maxTasksPerCall = parseNonNegativeInt(configuredEnv(SUBAGENT_MAX_TASKS_PER_CALL_ENV, state.settings)) ?? DEFAULT_MAX_TASKS_PER_CALL;
-    state.pendingAutomaticResume = void 0;
     state.currentBudget = void 0;
     state.budgetSetupError = void 0;
     try {
       const persisted = findPersistedBudget(ctx.sessionManager.getEntries?.() ?? []);
       const inherited = process.env[SUBAGENT_BUDGET_DIR_ENV];
-      if (!persisted && inherited && !path33.isAbsolute(inherited)) {
+      if (!persisted && inherited && !path32.isAbsolute(inherited)) {
         throw new SubagentBudgetError(
           `Invalid ${SUBAGENT_BUDGET_DIR_ENV}: expected an absolute branch-ledger path. New launches are blocked.`
         );
@@ -15137,22 +14185,9 @@ function registerSessionLifecycle(state) {
     if (state.canDelegate && !previouslyCouldDelegate) {
       ensureSubagentToolActive(state.pi);
     }
-    state.resumeModelRegistry = ctx.modelRegistry;
-    clearSyntheticResumeState(state);
-    state.pendingResumePlans = [];
-    state.pendingInteractiveResumePrompt = null;
-    state.modelToRestoreAfterResume = void 0;
     state.onSessionReadyForInterrupt?.(ctx, event.reason);
     updateCombinedUsageStatus(state, ctx);
     try {
-      const restorableModel = getRestorableModel(ctx, state.settings);
-      if (restorableModel) {
-        state.lastRestorableModel = restorableModel;
-        state.resumeModelRegistry = ctx.modelRegistry;
-      }
-      if (ctx.model?.provider === RESUME_PROVIDER && restorableModel) {
-        await state.pi.setModel(restorableModel);
-      }
       const discovery = discoverAgents(ctx.cwd, "both", state.settings);
       state.discoveredAgents = filterAgentsForPrompt(
         discovery.agents,
@@ -15192,14 +14227,9 @@ function registerSessionLifecycle(state) {
         state.currentNamesFile = "";
         state.currentOwnerId = state.currentSessionId;
       }
-      const restoredBrokerJobs = await restoreBrokerJobs(state, ctx);
-      if (restoredBrokerJobs) return;
-      const resumeDisabled = parseBooleanEnv(configuredEnv(SUBAGENT_RESUME_DISABLE_ENV, state.settings)) === true;
-      if (!state.canDelegate || resumeDisabled || event.reason !== "resume" && event.reason !== "startup") return;
-      await maybeOfferSubagentResume(state, ctx);
+      restoreBrokerJobs(state, ctx);
     } catch (err) {
       console.error("[pi-subagent] Error in session_start:", err);
-      await restoreModelAfterResumeFailure(state, ctx);
     }
   });
   state.pi.on("session_shutdown", async (event) => {
@@ -15236,12 +14266,7 @@ async function teardownSession(state, parking) {
   unbindSession(state, true);
 }
 function unbindSession(state, dropWorkers) {
-  clearSyntheticResumeState(state);
-  state.pendingResumePlans = [];
-  state.pendingInteractiveResumePrompt = null;
-  state.modelToRestoreAfterResume = void 0;
   state.latestSessionCtx = void 0;
-  state.resumeModelRegistry = void 0;
   state.forcedErrorToolCallIds.clear();
   state.approvedProjectAgentDirsForSession.clear();
   clearRenderCaches();
@@ -15265,7 +14290,6 @@ function index_default(pi) {
     type: "boolean"
   });
   const state = claimReloadHandoff(pi) ?? createExtensionState(pi);
-  registerResumeProvider(state);
   registerSessionLifecycle(state);
   registerExternalAgents(state);
   registerSessionEvents(state);
@@ -15282,6 +14306,5 @@ export {
   collectCombinedUsageStatusLine,
   collectLiveUsageSummary,
   index_default as default,
-  getSubagentsToolDescription,
-  selectParentModelForSubagent
+  getSubagentsToolDescription
 };

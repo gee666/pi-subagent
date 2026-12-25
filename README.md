@@ -95,7 +95,7 @@ Every task requires task text and a descendant allowance. The `agent` argument e
 
 Workers with zero descendant allowance receive no delegation tools or added delegation guidance. They still have `message_lead_agent` to contact the lead. Raising `max_subagents_allowed` through `message_agent` restores delegation tools, subject to the depth limit. Workers that spent a positive allowance keep their tools so they can message existing children.
 
-Workers always receive durable human names when delegation is enabled. `message_agent` is available whenever delegation is enabled, independently of automatic recovery settings. Call `message_agent(name, message, max_subagents_allowed?)` to contact one of your own direct children:
+Workers always receive durable human names when delegation is enabled. `message_agent` is available whenever delegation is enabled. Call `message_agent(name, message, max_subagents_allowed?)` to contact one of your own direct children:
 
 ```json
 { "name": "John", "message": "Now update the tests." }
@@ -109,7 +109,7 @@ Send the same message to several workers with an array of names:
 
 Each recipient receives only the message text, not the recipient list. Duplicate names receive one copy. Running workers receive steering without taking another concurrency slot. Saved idle workers resume through the same tree-global FIFO queue and wait if the cap is full. A parent process still alive while waiting for children already occupies a slot. Delivery failures are reported per recipient without undoing successful deliveries. An optional `max_subagents_allowed` applies separately to each recipient.
 
-A message steers a running worker or resumes an idle worker with its saved context. It does not wait for the worker to finish. `agent` selects a definition at launch; `name` identifies an existing worker. Messaging or resuming a named worker consumes no new budget slot. Resuming an idle worker still needs concurrency capacity. An optional budget increase can reserve additional descendant slots. See [sessions and budgets](docs/sessions.md) for cap overrides, ownership, and crash recovery.
+A message steers a running worker or resumes an idle worker with its saved context. It does not wait for the worker to finish. `agent` selects a definition at launch; `name` identifies an existing worker. Messaging or resuming a named worker consumes no new budget slot. Resuming an idle worker still needs concurrency capacity. An optional budget increase can reserve additional descendant slots. See [sessions and budgets](docs/sessions.md) for cap overrides, ownership, and interrupted workers.
 
 Both `message_agent` and `stop_subagent` accept only the caller's own direct children. The saved owner identity and backend parent token must match. The root cannot address grandchildren, siblings, or another owner's saved workers. Ask the worker's parent instead. Use `stop_subagent` with a direct child's `name` or array of names to stop each named child's entire subtree, including queued descendants and resumes. Stopping queued work prevents it from starting; stopping live workers releases concurrency capacity. Neither refunds reserved budget.
 
@@ -139,7 +139,7 @@ Do not use Bash `sleep` or polling loops to wait for workers. Continue useful wo
 
 Escape works in two steps. While the main agent is running, Escape aborts only the main agent, as in plain Pi, and subagents keep running. Completions that were queued for the aborted run still appear in the transcript, but they do not start another run. Later completions wake the lead as usual.
 
-Press Escape again once the main agent is idle to stop all running, queued, and parked subagent work, including detached descendants. It also cancels a pending recovery. A message in the transcript, `The user stopped agents: Ann, Bob`, names them. It does not wake the main agent, which reads it with your next prompt and so knows those workers are gone. Escape that Pi gives to something else stops nothing:
+Press Escape again once the main agent is idle to stop all running, queued, and parked subagent work, including detached descendants. A message in the transcript, `The user stopped agents: Ann, Bob`, names them. It does not wake the main agent, which reads it with your next prompt and so knows those workers are gone. Escape that Pi gives to something else stops nothing:
 
 - overlays and dialogs, such as `/subagent:expand` or a watcher, which close on Escape
 - the autocomplete menu
@@ -148,9 +148,9 @@ Press Escape again once the main agent is idle to stop all running, queued, and 
 
 pi-subagent hooks the main editor's interrupt handler, so it follows your `app.interrupt` binding and Pi's focus rules. It wraps editors installed by other extensions instead of replacing them. With Pi's default double-Escape action, the first Escape of an idle double press already stops subagents before `/tree` opens.
 
-### Recovering interrupted workers
+### Continuing interrupted workers
 
-Opening a saved session may offer to recover interrupted workers, but always asks **yes or no** first. Browsing the session tree never offers or starts recovery. Print/JSON modes cannot ask and do not recover automatically. Old settings that disabled confirmation are ignored.
+Quitting Pi stops its workers, and reopening the session does not restart them. Their names and conversations are saved, so the main agent can continue one with `message_agent`. Ask it to do so when you want the work finished. A worker that stopped before its conversation was saved must be launched again.
 
 ### Reloading Pi
 
@@ -242,13 +242,13 @@ Source organization:
 
 | Directory | Responsibility |
 | --- | --- |
-| `extension/` | Tool registration, session lifecycle, policy, recovery provider, steering |
+| `extension/` | Tool registration, session lifecycle, policy, steering |
 | `runner/` | Child launch, local worker events, startup timeout, process cleanup |
 | `storage/` | Budget ledger, name registry, session files and validation |
 | `types/` | Runtime contracts, transcript parsing, outcomes, usage aggregation |
 | `ui/` | Transcript views, trees, navigation and overlays |
 
-Root source entry points preserve existing imports. Both `index.ts` and the generated package entry `startup.js` keep the default extension registration export and the named exports `selectParentModelForSubagent`, `getSubagentsToolDescription`, `collectCombinedUsageStatusLine`, and `collectLiveUsageSummary`. `config.ts` and `agents.ts` discover configuration and definitions. Runtime and test files stay below 350 lines; the name list is static data.
+Root source entry points preserve existing imports. Both `index.ts` and the generated package entry `startup.js` keep the default extension registration export and the named exports `getSubagentsToolDescription`, `collectCombinedUsageStatusLine`, and `collectLiveUsageSummary`. `config.ts` and `agents.ts` discover configuration and definitions. Runtime and test files stay below 350 lines; the name list is static data.
 
 See [async performance and memory](docs/async-performance.md) for cache behavior, test evidence, and remaining limits.
 

@@ -57,7 +57,6 @@ For each setting, an explicitly set environment variable wins over JSON, then th
   "agents": { "confirmProject": "ask" },
   "limits": { "total": 50, "tasksPerCall": 20, "concurrency": 8 },
   "delegation": { "depth": 3, "preventCycles": true },
-  "resume": { "disableAuto": false },
   "models": { "intelligence": true },
   "runner": {
     "shellfox": "auto",
@@ -77,7 +76,6 @@ For each setting, an explicitly set environment variable wins over JSON, then th
 | `limits.concurrency` | `PI_SUBAGENT_MAX_CONCURRENCY` | `8` |
 | `delegation.depth` | `PI_SUBAGENT_MAX_DEPTH` | `3` |
 | `delegation.preventCycles` | `PI_SUBAGENT_PREVENT_CYCLES` | `true` |
-| `resume.disableAuto` | `PI_SUBAGENT_DISABLE_RESUME` | `false` |
 | `models.intelligence` | `PI_SUBAGENT_INTELLIGENCE` | `true` |
 | `models.fallback` | `PI_SUBAGENT_FALLBACK_MODEL` | No configured fallback |
 | `runner.shellfox` | `PI_SUBAGENT_SHELLFOX` | `auto` |
@@ -117,7 +115,7 @@ Only the main session can change or save settings. In a worker tab, `/subagent:s
 
 ## Session settings commands
 
-Use `/subagent:settings` to list controls and their current values. Separate `/subagent:enable` and `/subagent:disable` commands avoid an ambiguous toggle. Disabling blocks new launches and resumes without stopping running workers. Whenever delegation is enabled, workers receive durable names and `message_agent` is available. Session-open recovery always requires yes/no confirmation; tree navigation never offers recovery.
+Use `/subagent:settings` to list controls and their current values. Separate `/subagent:enable` and `/subagent:disable` commands avoid an ambiguous toggle. Disabling blocks new launches and resumes without stopping running workers. Whenever delegation is enabled, workers receive durable names and `message_agent` is available.
 
 | Command | Setting or behavior |
 | --- | --- |
@@ -127,7 +125,6 @@ Use `/subagent:settings` to list controls and their current values. Separate `/s
 | `/subagent:max-concurency 4` | Root-only session override for the shared cap of 4 live workers across the entire tree; extra launches and saved-worker resumes wait in one cross-process FIFO queue |
 | `/subagent:max-depth 2` | Maximum delegation depth |
 | `/subagent:prevent-cycles on` | Block delegation cycles |
-| `/subagent:auto-resume off` | Disable recovery offers when opening a session |
 | `/subagent:intelligence on` | Use configured worker model presets, such as junior and senior |
 | `/subagent:confirm-project session` | Approval for repository-defined agents. `ask` requests approval, `session` preapproves for the session, `never` skips prompts rather than blocking agents |
 
@@ -139,7 +136,7 @@ Waiting parents park instead of rejecting blocked descendants or exceeding the c
 
 Preset definitions, the fallback model, extension exclusions, runner executables, retry counts and timeouts remain file settings.
 
-Commands apply to the main session. Enable/disable, limits, delegation and recovery controls, inspection, and saving settings remain available while the main agent is busy. Changing `intelligence` requires an idle main agent because in-flight calls retain the previous preset schema. Changes affect subsequent launches and resumes; they do not stop or reconfigure existing workers. Tool availability and schemas update for subsequent model requests, but an already-running request cannot see the updated tool list. Disabling also rejects launch or resume calls from that request if execution has not started. Calls already preparing, including those waiting for project-agent approval, may finish admission. Concurrency changes update the live queue immediately.
+Commands apply to the main session. Enable/disable, limits, delegation controls, inspection, and saving settings remain available while the main agent is busy. Changing `intelligence` requires an idle main agent because in-flight calls retain the previous preset schema. Changes affect subsequent launches and resumes; they do not stop or reconfigure existing workers. Tool availability and schemas update for subsequent model requests, but an already-running request cannot see the updated tool list. Disabling also rejects launch or resume calls from that request if execution has not started. Calls already preparing, including those waiting for project-agent approval, may finish admission. Concurrency changes update the live queue immediately.
 
 Session commands override startup environment values and CLI delegation flags without changing `process.env`. A startup environment disable prevents the entire extension from loading, so commands are unavailable in that case. Child sessions cannot use commands to change inherited grants.
 

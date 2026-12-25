@@ -3,7 +3,6 @@ import { test } from "node:test";
 import { executeParallelSubprocess } from "../runner/parallel.js";
 import type { DetailsFactory, OnUpdateCallback, RunningSubagentHandle } from "../runner/options.js";
 import { emptyUsage, type SingleResult, type SubagentDetails } from "../types.js";
-import { makeResult } from "./helpers/results.js";
 
 const agent = { name: "worker", description: "test", systemPrompt: "", source: "builtin" as const, filePath: "" };
 const tasks = [
@@ -27,7 +26,6 @@ function run(options: {
   onUpdate?: OnUpdateCallback;
   makeDetails: DetailsFactory;
   signal?: AbortSignal;
-  resumeResults?: SingleResult[];
   getSessionDir?: (index: number) => string | undefined;
   onHandle?: (index: number, task: { agent: string; task: string }, handle: RunningSubagentHandle) => void;
   onTaskDone?: (index: number) => void;
@@ -44,7 +42,6 @@ function run(options: {
     options.signal,
     options.onUpdate,
     options.makeDetails,
-    options.resumeResults,
     options.getSessionDir,
     false,
     undefined,
@@ -171,14 +168,13 @@ test("map failure drops queued progress and clears heartbeat", async (t) => {
       onUpdate: () => {
         updates++;
       },
-      resumeResults: [makeResult({ agent: "worker", task: "first" })],
       getSessionDir: () => {
         throw new Error("preparation failed");
       },
     }),
     /preparation failed/,
   );
-  assert.equal(updates, 1, "completed sibling queued an update but failed map must not flush it");
+  assert.equal(updates, 1, "a failed batch must not flush queued updates");
   assert.equal(snapshots, 1);
   t.mock.timers.tick(10000);
   assert.equal(updates, 1);
@@ -195,7 +191,6 @@ test("abort disposes pending progress and ignores subsequent child/completion re
     onUpdate: () => {
       updates++;
     },
-    resumeResults: [makeResult({ agent: "worker", task: "first" })],
     getSessionDir: () => {
       controller.abort();
       return undefined;
@@ -204,40 +199,11 @@ test("abort disposes pending progress and ignores subsequent child/completion re
   assert.equal(result.isError, true);
   assert.deepEqual(
     result.details.results.map((item) => item.exitCode),
-    [0, 130],
+    [130, 130],
   );
   assert.equal(updates, 1);
   t.mock.timers.tick(10000);
   assert.equal(updates, 1);
-});
-
-test("successful resumed batch flushes once, while calls without onUpdate create no progress snapshots", async (t) => {
-  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 0 });
-  const resumeResults = tasks.map((task) => makeResult({ ...task, finalOutput: "saved answer" }));
-  let liveSnapshots = 0,
-    updates = 0;
-  const factory: DetailsFactory = details;
-  factory.live = (results) => {
-    liveSnapshots++;
-    return details(results);
-  };
-  t.after(() => {
-    delete factory.live;
-  });
-  const result = await run({
-    resumeResults,
-    makeDetails: factory,
-    onUpdate: () => {
-      updates++;
-    },
-  });
-  assert.equal(result.isError, undefined);
-  assert.equal(updates, 2);
-  assert.equal(liveSnapshots, 2);
-  await run({ resumeResults, makeDetails: factory });
-  t.mock.timers.tick(10000);
-  assert.equal(updates, 2);
-  assert.equal(liveSnapshots, 2);
 });
 
 test("late sibling updates after a map rejection cannot recreate queued progress", { timeout: 10000 }, async (t) => {

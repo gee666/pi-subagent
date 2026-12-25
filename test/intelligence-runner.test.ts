@@ -13,7 +13,6 @@ import { buildPiArgs } from "../runner/arguments.js";
 import { runAgentSubprocess, executeParallelSubprocess, type RunAgentOptions } from "../runner.js";
 import { parseIntelligencePresets } from "../intelligence.js";
 import { buildLiveSubagentDetails, buildSubagentDetails, getFinalOutput, type SingleResult } from "../types.js";
-import { makeResult } from "./helpers/results.js";
 
 const presets = parseIntelligencePresets([
   { junior: { model: "org/model", provider: "chosen", "reasoning-level": "high" } },
@@ -50,27 +49,23 @@ const options: RunAgentOptions = {
 };
 const flag = (args: string[], name: string) => args[args.indexOf(name) + 1];
 
-test("caller preset reaches subprocess launches and resumes without mutation or network routing", async (t) => {
+test("caller preset reaches subprocess launches without mutation or network routing", async (t) => {
   const fetch = t.mock.method(globalThis, "fetch", async () => {
     throw new Error("must not fetch");
   });
-  for (const resumeSession of [false, true]) {
-    for (const preset of presets) {
-      const result = await runAgentSubprocess({
-        ...options,
-        intelligence: preset.name,
-        resumeSession,
-        sessionDir: process.cwd(),
-      });
-      assert.equal(result.exitCode, 0, result.errorMessage);
-      const args = JSON.parse(getFinalOutput(result.messages)) as string[];
-      assert.equal(flag(args, "--provider"), preset.provider);
-      assert.equal(flag(args, "--model"), preset.model);
-      assert.equal(flag(args, "--thinking"), preset.thinking);
-      assert.equal(args.includes("--continue"), resumeSession);
-      assert.equal(result.model, `${preset.provider}/${preset.model}`);
-      assert.equal(result.intelligence, preset.name);
-    }
+  for (const preset of presets) {
+    const result = await runAgentSubprocess({
+      ...options,
+      intelligence: preset.name,
+      sessionDir: process.cwd(),
+    });
+    assert.equal(result.exitCode, 0, result.errorMessage);
+    const args = JSON.parse(getFinalOutput(result.messages)) as string[];
+    assert.equal(flag(args, "--provider"), preset.provider);
+    assert.equal(flag(args, "--model"), preset.model);
+    assert.equal(flag(args, "--thinking"), preset.thinking);
+    assert.equal(result.model, `${preset.provider}/${preset.model}`);
+    assert.equal(result.intelligence, preset.name);
   }
   assert.equal(fetch.mock.callCount(), 0);
   assert.equal(agent.model, "legacy/model");
@@ -133,7 +128,7 @@ test("provider changes remove inherited CLI credentials for separate and inline 
       const agent = ${JSON.stringify(agent)};
       const original = buildPiArgs(agent, null, "task", undefined, false, "old/current").args;
       const switched = buildPiArgs(agent, null, "task", undefined, false, "google-ai-ultra/gemini-4-hydrogen").args;
-      const selected = buildPiArgs(agent, null, "task", undefined, true, "parent/current", false,
+      const selected = buildPiArgs(agent, null, "task", undefined, false, "parent/current", false,
         { provider: "chosen", model: "model", thinking: "off" }).args;
       console.log(JSON.stringify({ original, switched, selected }));`;
     const { original, switched, selected } = JSON.parse(
@@ -179,37 +174,21 @@ test("runner overrides inherited run metadata with the selection or explicit nul
   }
 });
 
-test("recovered and named continuations label the current selection, not the previous run", async () => {
-  const initialResult = makeResult({ intelligence: "junior", exitCode: 130, stopReason: "aborted" });
-  for (const [intelligence, expected] of [
-    [undefined, undefined],
-    ["tiny", "tiny"],
-  ] as const) {
-    const result = await runAgentSubprocess({ ...options, initialResult, resumeSession: true, intelligence });
-    assert.equal(result.intelligence, expected);
-    assert.equal(initialResult.intelligence, "junior", "earlier persisted result is unchanged");
-    const persisted = JSON.parse(JSON.stringify(options.makeDetails([result])));
-    assert.equal(persisted.results[0].intelligence, expected);
+test("a sole preset is automatic while disabled presets act like zero", async () => {
+  const automatic = await runAgentSubprocess({ ...options, intelligencePresets: [presets[0]] });
+  assert.equal(automatic.intelligence, "junior");
+  assert.equal(flag(JSON.parse(getFinalOutput(automatic.messages)), "--model"), "org/model");
+  process.env.PI_SUBAGENT_INTELLIGENCE = "false";
+  try {
+    const disabled = await runAgentSubprocess({ ...options, intelligencePresets: [presets[0]] });
+    assert.equal(disabled.intelligence, undefined);
+    assert.equal(flag(JSON.parse(getFinalOutput(disabled.messages)), "--model"), "parent/current");
+  } finally {
+    process.env.PI_SUBAGENT_INTELLIGENCE = "true";
   }
 });
 
-test("a sole preset is automatic for launch and recovery while disabled presets act like zero", async () => {
-  for (const resumeSession of [false, true]) {
-    const automatic = await runAgentSubprocess({ ...options, intelligencePresets: [presets[0]], resumeSession });
-    assert.equal(automatic.intelligence, "junior");
-    assert.equal(flag(JSON.parse(getFinalOutput(automatic.messages)), "--model"), "org/model");
-    process.env.PI_SUBAGENT_INTELLIGENCE = "false";
-    try {
-      const disabled = await runAgentSubprocess({ ...options, intelligencePresets: [presets[0]], resumeSession });
-      assert.equal(disabled.intelligence, undefined);
-      assert.equal(flag(JSON.parse(getFinalOutput(disabled.messages)), "--model"), "parent/current");
-    } finally {
-      process.env.PI_SUBAGENT_INTELLIGENCE = "true";
-    }
-  }
-});
-
-test("parallel initial and coalesced updates label pending launches and named resumes without relabeling reused results", async () => {
+test("parallel initial and coalesced updates label pending launches", async () => {
   const variables = {
     PI_SUBAGENT_PI_COMMAND: process.execPath,
     PI_SUBAGENT_PI_ARGS_PREFIX: JSON.stringify(["-e", script, "--"]),
@@ -224,19 +203,11 @@ test("parallel initial and coalesced updates label pending launches and named re
       [presets, undefined, undefined],
       [[], undefined, undefined],
     ] as const) {
-      const completed = makeResult({ agent: "worker", task: "done", intelligence: "historic", exitCode: 0 });
-      const interrupted = makeResult({
-        agent: "worker",
-        task: "resume",
-        name: "Ada",
-        intelligence: "old",
-        exitCode: 130,
-      });
       const updates: SingleResult[][] = [];
       const result = await executeParallelSubprocess(
         [
           { agent: "worker", task: "done", intelligence: choice },
-          { agent: "worker", task: "resume", intelligence: choice },
+          { agent: "worker", task: "next", intelligence: choice },
           { agent: "worker", task: "queued", intelligence: choice },
         ],
         [agent],
@@ -248,14 +219,13 @@ test("parallel initial and coalesced updates label pending launches and named re
         undefined,
         (update) => updates.push(structuredClone(update.details!.results)),
         (results) => buildLiveSubagentDetails("parallel", "spawn", null, results),
-        [completed, interrupted],
         undefined,
-        true,
-        undefined,
+        false,
         undefined,
         undefined,
         undefined,
-        { intelligencePresets: [...intelligencePresets], names: ["Reused", "Ada", "Grace"], rawPrompts: true },
+        undefined,
+        { intelligencePresets: [...intelligencePresets], names: ["Bo", "Ada", "Grace"], rawPrompts: true },
       );
       assert.equal(result.isError, undefined);
       assert.ok(updates.length >= 2, "initial and flushed final updates must survive coalescing");
@@ -267,7 +237,6 @@ test("parallel initial and coalesced updates label pending launches and named re
       // Fast workers may finish inside one limiter interval. Any pending snapshots
       // that are emitted must still carry the selection, and the final one must be current.
       for (const update of updates) {
-        assert.equal(update[0].intelligence, "historic");
         for (const index of [1, 2]) {
           if (update[index].messages.length === 0) {
             assert.equal(update[index].intelligence, expected);
@@ -279,8 +248,6 @@ test("parallel initial and coalesced updates label pending launches and named re
         updates.at(-1)!.map((item) => item.exitCode),
         [0, 0, 0],
       );
-      assert.equal(result.details.results[0], completed, "completed recovery result is reused unchanged");
-      assert.equal(interrupted.intelligence, "old", "pending labels must not mutate saved results");
     }
   } finally {
     for (const [key, value] of Object.entries(previous)) {
@@ -288,39 +255,4 @@ test("parallel initial and coalesced updates label pending launches and named re
       else process.env[key] = value;
     }
   }
-});
-
-test("finished parallel recovery results remain reusable without a process", async () => {
-  const saved = makeResult({
-    agent: "worker",
-    task: "work",
-    intelligence: "tiny",
-    exitCode: 0,
-    stopReason: "stop",
-    errorMessage: undefined,
-  });
-  const result = await executeParallelSubprocess(
-    [{ agent: "worker", task: "work", intelligence: "junior" }],
-    [agent],
-    process.cwd(),
-    0,
-    3,
-    [],
-    false,
-    undefined,
-    undefined,
-    options.makeDetails,
-    [saved],
-    undefined,
-    true,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    { intelligencePresets: presets },
-  );
-  assert.equal(result.details.results[0].exitCode, 0);
-  assert.equal(result.details.results[0].intelligence, "tiny", "reused sibling keeps its own earlier label");
-  assert.deepEqual(result.details.results[0].usage, saved.usage);
-  assert.equal(result.isError, undefined);
 });

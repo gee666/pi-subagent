@@ -126,7 +126,6 @@ test("real SDK: completion wake, and aborts that keep subagents and their queued
   try {
     await session.bindExtensions({ mode: "print", onError: (error) => errors.push(error.error) });
     assert.ok(state);
-    assert.equal(state.pendingAutomaticResume, undefined);
     await session.sendCustomMessage(
       {
         customType: SUBAGENT_COMPLETION_TYPE,

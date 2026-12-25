@@ -8,14 +8,12 @@ import { registerActivityWidget } from "./extension/activity-widget.js";
 import { registerSubagentExpandCommand } from "./extension/expand-command.js";
 import { registerMessageSubagentCommand } from "./extension/message-command.js";
 import { registerPromptHook } from "./extension/prompt-hook.js";
-import { registerResumeProvider } from "./extension/provider.js";
 import { registerSessionLifecycle } from "./extension/session-start.js";
 import { registerExternalAgents } from "./extension/external-agents.js";
 import { createExtensionState } from "./extension/state.js";
 import { claimReloadHandoff } from "./extension/reload-handoff.js";
 import { registerTools } from "./extension/tool-registration.js";
 
-export { selectParentModelForSubagent } from "./extension/models.js";
 export { getSubagentsToolDescription } from "./extension/prompts.js";
 export { collectCombinedUsageStatusLine, collectLiveUsageSummary } from "./extension/usage.js";
 
@@ -33,7 +31,6 @@ export default function (pi: ExtensionAPI): void {
   });
   // After a Pi reload, adopt the previous instance's live workers instead of starting empty.
   const state = claimReloadHandoff(pi) ?? createExtensionState(pi);
-  registerResumeProvider(state);
   registerSessionLifecycle(state);
   registerExternalAgents(state);
   registerSessionEvents(state);

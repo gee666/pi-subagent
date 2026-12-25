@@ -1,6 +1,6 @@
 # Sessions and budgets
 
-Workers run asynchronously. Budget reservations and lifetime descendant-cap semantics apply across launches, messages, and recovery.
+Workers run asynchronously. Budget reservations and lifetime descendant-cap semantics apply across launches, messages, and session restarts.
 
 ## Async worker lifecycle
 
@@ -22,7 +22,6 @@ A new main session has 50 agent slots by default. Set `limits.total` in either s
 
 - Batch reservations are atomic across processes. If a batch exceeds the caller's remaining allowance, no task starts and no name is allocated.
 - Siblings cannot borrow each other's slots. Unused, failed, or canceled reservations stay assigned to their branch for later resumes.
-- Interrupted calls reuse their original reservations during recovery.
 - Messaging or resuming a named worker consumes no new worker slot and retains its current allowance unless an override changes it.
 - Workers with a positive descendant cap receive their remaining allowance in the prompt. Workers with a zero cap receive neither delegation tools nor added delegation guidance, but retain `message_lead_agent`. A higher cap supplied to `message_agent` restores delegation tools, subject to the depth limit.
 
@@ -65,25 +64,22 @@ Only one turn runs on a worker session at a time. Messages to a running worker s
 
 Relative `--skill`, `--prompt-template`, and theme file/directory arguments keep the parent's startup directory as their base, even when a resumed worker runs in another project. Named theme selections and non-filesystem references are forwarded unchanged.
 
-## Crash recovery
+## Interrupted workers
 
-When a worker's process crashes or exits before finishing, its running descendants stop and queued ones are canceled. The worker's own saved session remains available through `message_agent`. Parking is not a crash, so a parked parent's children keep running.
+When a worker's process crashes or exits before finishing, its lead receives a failure message, its running descendants stop, and queued ones are canceled. Parking is not a crash, so a parked parent's children keep running.
 
-Worker sessions live in `sessions-subagents`, beside Pi's normal `sessions` directory. Async recovery tracks outstanding workers durably on the active branch, even though their launch calls already returned `started`. Opening a saved parent session checks that work rather than waiting for an unfinished blocking tool call. Navigating the session tree never offers or starts recovery and cancels any pending startup recovery.
+Quitting or crashing the main Pi process stops its workers. Reopening the session never restarts them and asks nothing. The lead continues a worker with `message_agent`, which reuses its name, conversation, session directory, and reserved budget. A worker without a saved conversation, such as one still queued, must be launched again.
 
-- Recovery always asks yes or no, including through RPC clients. Only an explicit yes resumes work. Print/JSON modes cannot ask and leave saved workers untouched.
-- The question lists only interrupted workers, not completed siblings or workers with recorded failed/stopped completions. Recovery keeps each worker's original name, session directory, and reserved budget. Completion steering wakes a live idle lead; parked parents resume through the root broker.
-- Durable references retain output, usage, model, and tool counts across JSON/session restarts.
+- Worker sessions live in `sessions-subagents`, beside Pi's normal `sessions` directory.
 - Parked nested workers reattach to broker-owned children without relaunching them.
-- Provider fallback preserves the selected model's effective provider, authentication, endpoints, headers, and environment.
-- `/resume`, `/new`, `/fork`, and `/reload` discard pending recovery state and callbacks from the previous runtime. `/reload` keeps live workers: the old instance parks them on a process-global hand-off, and the reloaded instance adopts them when the same session starts with reason `reload`. A different session, an incompatible hand-off protocol, or no adoption within 60 seconds stops them as on quit. The same applies inside nested workers.
+- Durable references retain output, usage, model, and tool counts across JSON/session restarts.
+- `/reload` keeps live workers: the old instance parks them on a process-global hand-off, and the reloaded instance adopts them when the same session starts with reason `reload`. A different session, an incompatible hand-off protocol, or no adoption within 60 seconds stops them as on quit. The same applies inside nested workers.
 
-Message acknowledgement is separate from worker completion. Recovery uses durable worker state rather than treating an acknowledged message as completed work. Retrying contact uses the same name without allocating a new worker or charging the same funded increase twice.
+Message acknowledgement is separate from worker completion. Retrying contact uses the same name without allocating a new worker or charging the same funded increase twice.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `PI_SUBAGENT_DISABLE_RESUME` | `false` | `true` disables automatic crash recovery |
 | `PI_SUBAGENT_NAMES_FILE` | Internal | Shared registry path, propagated to children |
 | `PI_SUBAGENT_BUDGET_DIR` | Internal | Reserved branch ledger, propagated and saved in session metadata |
 
-`resume.disableAuto` is the JSON recovery switch; `/subagent:auto-resume` controls offers for the current session. It does not disable worker names or `message_agent`. The former `resume.prompt`, `PI_SUBAGENT_RESUME_PROMPT`, and `/subagent:resume-prompt` bypass controls are no longer supported: confirmation cannot be disabled. See [settings files](configuration.md#settings-files). Internal storage paths are managed by the extension and have no JSON counterpart.
+Internal storage paths are managed by the extension and have no JSON counterpart.

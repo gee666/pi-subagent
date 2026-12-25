@@ -89,7 +89,7 @@ export function compactSingleResultForDurableDetails(result: SingleResult): Sing
   };
   // Full transcripts and live process state stay non-enumerable so parent
   // sessions remain compact. Completion output and own usage above must survive
-  // a JSON round-trip; otherwise crash-resume reuses a successful sibling as
+  // a JSON round-trip; otherwise a saved session shows a successful worker as
   // "(no output)" with zero accounting.
   hideProperties(ref, [
     "messages",

@@ -75,7 +75,7 @@ export function processWorkerEvent(event: Record<string, unknown>, result: Singl
         result.usage.cost += numberOrZero(isRecord(usage.cost) ? usage.cost.total : undefined);
         result.usage.contextTokens = numberOrZero(usage.totalTokens);
       }
-      if (typeof msg.model === "string" && msg.model && msg.model !== "synthetic-tool-call") result.model = msg.model;
+      if (typeof msg.model === "string" && msg.model) result.model = msg.model;
       if (typeof msg.stopReason === "string" && msg.stopReason) {
         result.stopReason = msg.stopReason;
         // Successful retries supersede the previous transport error.

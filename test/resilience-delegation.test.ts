@@ -2,7 +2,6 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { buildSubagentDetails, isResultError } from "../types.js";
 import { makeResult } from "./fixtures/resilience.js";
-import { savedSessionDir } from "./helpers/saved-session.js";
 
 describe("runAgent delegation recovery", () => {
   test("a recovered nested delegation failure does not poison the calling agent", async () => {
@@ -160,62 +159,6 @@ describe("runAgent delegation recovery", () => {
       if (previousPrefix === undefined) delete process.env.PI_SUBAGENT_PI_ARGS_PREFIX;
       else process.env.PI_SUBAGENT_PI_ARGS_PREFIX = previousPrefix;
     }
-  });
-
-  test("resuming an unfinished durable result preserves pre-crash descendant usage", async (t) => {
-    const { runAgentSubprocess: runAgent } = await import("../runner.js");
-    const sessionDir = savedSessionDir(t);
-    const script = [
-      `const usage={input:2,output:1,cacheRead:0,cacheWrite:0,totalTokens:3,cost:{total:0.02}}`,
-      `console.log(JSON.stringify({type:"turn_start"}))`,
-      `console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text:"resumed"}],stopReason:"stop",usage}}))`,
-      `console.log(JSON.stringify({type:"agent_end",willRetry:false}))`,
-      `console.log(JSON.stringify({type:"agent_settled"}))`,
-      `setInterval(()=>{},1000)`,
-    ].join(";");
-    const fakeAgent = {
-      name: "fake-agent",
-      description: "test",
-      systemPrompt: "",
-      source: "user" as const,
-      filePath: "/fake/path.md",
-    };
-    const initial = makeResult({
-      agent: "fake-agent",
-      exitCode: -1,
-      usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0.1, contextTokens: 15, turns: 1 },
-      subtreeUsageSummary: {
-        subagentCount: 2,
-        inputTokens: 17,
-        outputTokens: 8,
-        cacheReadTokens: 0,
-        cacheWriteTokens: 0,
-        costUsd: 0.17,
-        turns: 2,
-      },
-      sessionDir,
-    });
-    const result = await runAgent({
-      piCommandOverride: { command: process.execPath, argsPrefix: ["-e", script, "--"] },
-      cwd: sessionDir,
-      agents: [fakeAgent],
-      agentName: "fake-agent",
-      task: "resume",
-      parentDepth: 0,
-      parentAgentStack: [],
-      maxDepth: 3,
-      preventCycles: false,
-      resumeSession: true,
-      sessionDir,
-      initialResult: initial,
-      makeDetails: (results) => buildSubagentDetails("single", "spawn", null, results),
-    });
-    const details = buildSubagentDetails("single", "spawn", null, [result]);
-    assert.equal(result.exitCode, 0, result.stderr);
-    assert.equal(details.usageSummary?.subagentCount, 2);
-    assert.equal(details.usageSummary?.inputTokens, 19);
-    assert.equal(details.usageSummary?.outputTokens, 9);
-    assert.ok(Math.abs((details.usageSummary?.costUsd ?? 0) - 0.19) < 1e-9);
   });
 
   test("unknown agent returns structured error result", async () => {

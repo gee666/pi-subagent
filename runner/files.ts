@@ -17,12 +17,3 @@ export function cleanupTempDir(dir: string | null): void {
     /* ignore */
   }
 }
-
-export function sessionDirExists(dir: string | undefined): boolean {
-  if (!dir) return false;
-  try {
-    return fs.existsSync(dir) && fs.statSync(dir).isDirectory();
-  } catch {
-    return false;
-  }
-}

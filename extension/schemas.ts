@@ -1,10 +1,8 @@
 import type { SubagentSettings } from "../settings.js";
-import { DEFAULT_AGENT } from "../agents.js";
 import { Value } from "@sinclair/typebox/value";
 import type { Static, TSchema, TLiteral } from "@sinclair/typebox";
 import { Type } from "@sinclair/typebox";
 import { isBranchBudgetAmount, SubagentBudgetError } from "../budget.js";
-import { getTaskBranchSize, sameTasks, type ResumableSubagentCall, type ResumableTask } from "../resume.js";
 import { isRecord } from "./contracts.js";
 import { intelligenceEnabled, type IntelligencePreset } from "../intelligence.js";
 
@@ -188,101 +186,6 @@ export function prepareIntelligenceArguments(args: unknown, key: "tasks" | "resu
   };
   const items = args[key];
   return { ...args, [key]: Array.isArray(items) ? items.map(omitNull) : omitNull(items) };
-}
-
-/** Replay hidden choices through current defaults: a sole preset is automatic, zero/disabled uses no preset. */
-export function normalizeRecoveryIntelligence(
-  tasks: ResumableTask[],
-  presets: IntelligencePreset[] = [],
-  settings?: SubagentSettings,
-): ResumableTask[] {
-  const exposeChoice = presets.length >= 2 && intelligenceEnabled(presets, settings);
-  return tasks.map((task) => {
-    if (exposeChoice) return { ...task };
-    const { intelligence: _intelligence, ...rest } = task;
-    return rest;
-  });
-}
-
-// Direct execution can retain prepared object identity. Pi also clones validated
-// arguments, so synthetic calls bind their plan separately by tool-call id.
-const preparedRecoveryPlans = new WeakMap<object, ResumableSubagentCall>();
-
-export function getPreparedRecoveryPlan(args: object): ResumableSubagentCall | undefined {
-  return preparedRecoveryPlans.get(args);
-}
-
-function matchingRecoveryPlanIndexes(
-  tasks: ResumableTask[],
-  plans: ResumableSubagentCall[],
-  presets: IntelligencePreset[] = [],
-  settings?: SubagentSettings,
-  hasAgentTypes = true,
-): number[] {
-  const exact = plans.flatMap((plan, index) => (sameTasks(plan.tasks, tasks) ? [index] : []));
-  const normalize = (items: ResumableTask[]) =>
-    normalizeRecoveryIntelligence(items, presets, settings).map((task) =>
-      hasAgentTypes ? task : { ...task, agent: DEFAULT_AGENT.name },
-    );
-  const requested = tasks.map((task) => (hasAgentTypes ? task : { ...task, agent: DEFAULT_AGENT.name }));
-  if (exact.length > 0) return exact;
-  return plans.flatMap((plan, index) =>
-    sameTasks(normalize(plan.tasks), requested) &&
-    tasks.every((task, index) => task.agent === DEFAULT_AGENT.name || task.agent === plan.tasks[index].agent)
-      ? [index]
-      : [],
-  );
-}
-
-/** Keep the saved plan intact so recovery reuses its call id, budgets, names, and sessions. */
-export function findRecoveryPlanIndex(
-  tasks: ResumableTask[],
-  plans: ResumableSubagentCall[],
-  presets: IntelligencePreset[] = [],
-  settings?: SubagentSettings,
-  hasAgentTypes = true,
-): number {
-  const matches = matchingRecoveryPlanIndexes(tasks, plans, presets, settings, hasAgentTypes);
-  if (matches.length > 1) throw new Error("Ambiguous subagent recovery: a saved tool-call identity is required.");
-  return matches[0] ?? -1;
-}
-
-/** Legacy task arguments and hidden intelligence are accepted only for a matching crash-recovery plan. */
-export function prepareRecoveryArguments(
-  args: unknown,
-  plans: ResumableSubagentCall[],
-  presets: IntelligencePreset[] = [],
-  settings?: SubagentSettings,
-  hasAgentTypes = true,
-): unknown {
-  if (!isRecord(args) || !Array.isArray(args.tasks)) return args;
-  const tasks: unknown[] = args.tasks.map((task) =>
-    !hasAgentTypes && isRecord(task) && task.agent === undefined ? { ...task, agent: DEFAULT_AGENT.name } : task,
-  );
-  const isTask = (task: unknown): task is ResumableTask =>
-    isRecord(task) &&
-    typeof task.agent === "string" &&
-    typeof task.task === "string" &&
-    ["max_agents_allowed", "max_agents_in_branch", "max_subagents_allowed"].every(
-      (key) => task[key] === undefined || typeof task[key] === "number",
-    );
-  if (!tasks.every(isTask)) return args;
-  const matches = matchingRecoveryPlanIndexes(tasks, plans, presets, settings, hasAgentTypes);
-  if (matches.length === 0) return args;
-  const prepared = {
-    ...args,
-    tasks: normalizeRecoveryIntelligence(tasks, presets, settings).map((task) => {
-      const { agent, max_agents_allowed: _inclusive, max_agents_in_branch: _previous, ...rest } = task;
-      return {
-        ...rest,
-        ...(hasAgentTypes ? { agent } : {}),
-        max_subagents_allowed: (getTaskBranchSize(task) ?? 1) - 1,
-      };
-    }),
-  };
-  // Colliding public payloads need the synthetic provider's tool-call binding.
-  if (matches.length === 1) preparedRecoveryPlans.set(prepared, plans[matches[0]]);
-  return prepared;
 }
 
 /** SDK argument preparation must return a schema-validated value. */

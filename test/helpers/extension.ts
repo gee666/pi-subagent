@@ -19,7 +19,7 @@ import { editorSlot } from "./editor.js";
 import { hostDouble } from "./host-double.js";
 import { toolContext } from "./tool-context.js";
 export { hostDouble } from "./host-double.js";
-export { customEntry, messageEntry, resumeBranch, resumeTasks } from "./entries.js";
+export { customEntry, messageEntry } from "./entries.js";
 
 export function model(provider = "anthropic", id = "claude-sonnet-4-6", api = "anthropic-messages"): Model<Api> {
   return createFauxCore({ provider, api, models: [{ id }] }).getModel();
@@ -80,7 +80,7 @@ type CapturedTool = {
   execute(id: string, args: unknown, ctx: ExtensionContext): Promise<AgentToolResult<unknown>>;
 };
 
-export function createExtensionHarness(options: { confirmAnswer?: boolean; events?: EventBus } = {}) {
+export function createExtensionHarness(options: { events?: EventBus } = {}) {
   const handlers = new Map<EventName, Array<(event: ExtensionEvent, ctx: ExtensionContext) => unknown>>();
   const providers = new Map<string, Provider>();
   const tools = new Map<string, CapturedTool>();
@@ -181,7 +181,7 @@ export function createExtensionHarness(options: { confirmAnswer?: boolean; event
       ui: hostDouble<ExtensionContext["ui"]>({
         confirm: async () => {
           calls.confirms++;
-          return options.confirmAnswer ?? true;
+          return true;
         },
         notify() {},
         select: async () => undefined,

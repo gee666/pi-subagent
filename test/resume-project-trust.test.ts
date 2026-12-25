@@ -171,7 +171,7 @@ test("unusable saved headers fail before resource discovery or process launch", 
       { type: "session", id: "relative-cwd", cwd: "../ambiguous-project" },
     ]) {
       fs.writeFileSync(file, JSON.stringify(header) + "\n");
-      assert.throws(() => resolveSessionTarget(root, root, true, true), /Cannot resume subagent/);
+      assert.throws(() => resolveSessionTarget(root, root, true), /Cannot resume subagent/);
     }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

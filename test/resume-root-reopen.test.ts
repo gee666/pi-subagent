@@ -2,13 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { fauxAssistantMessage, normalizeContext } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { createBudget, readBudget, SUBAGENT_BUDGET_CUSTOM_TYPE } from "../budget.js";
 import { findPersistedNamesIdentity, readNamesRegistry } from "../names.js";
-import { findLatestResumableSubagentCalls } from "../resume.js";
-import { RESUME_MODEL_ID, RESUME_PROVIDER } from "../shared.js";
-import { createExtensionHarness, customEntry, hostDouble, messageEntry, model } from "./helpers/extension.js";
+import { createExtensionHarness, customEntry, hostDouble, messageEntry } from "./helpers/extension.js";
 import { serializedDetails } from "./helpers/json.js";
 import { until } from "./helpers/message-subagent.js";
 import { settingsFixture } from "./helpers/settings.js";
@@ -24,7 +22,7 @@ type Run = {
 };
 
 test(
-  "graceful root reopen recovers saved work with fresh broker generation and reuses budget/name/session",
+  "reopening a session starts nothing; message_agent revives interrupted work with its budget, name and session",
   { timeout: 20000 },
   async () => {
     const f = settingsFixture();
@@ -119,11 +117,6 @@ test(
       const namesFile = findPersistedNamesIdentity(entries)!.namesFile;
       const namesBefore = Object.keys(readNamesRegistry(namesFile).agents);
       await first.emit("session_shutdown", {}, firstCtx);
-      assert.equal(
-        findLatestResumableSubagentCalls(firstCtx).length,
-        1,
-        "graceful close is not an intentional worker stop",
-      );
 
       // A new depth-zero root must not adopt stale metadata from a previous generation.
       Object.assign(process.env, {
@@ -134,26 +127,15 @@ test(
       });
       reopenedCtx = context(reopened, "reopened-root");
       await reopened.emit("session_start", { reason: "resume" }, reopenedCtx);
-      assert.equal(reopened.calls.confirms, 1, "recovery always asks first");
-      assert.ok(reopened.calls.setModel.some((value) => value.provider === RESUME_PROVIDER));
-      const response = await reopened
-        .provider(RESUME_PROVIDER)
-        .streamSimple(
-          model(RESUME_PROVIDER, RESUME_MODEL_ID, "openai-responses"),
-          normalizeContext({
-            messages: [
-              { role: "user", content: [{ type: "text", text: "Resuming 1 subagents..." }], timestamp: Date.now() },
-            ],
-          }),
-          {},
-        )
-        .result();
-      const call = response.content.find((part) => part.type === "toolCall");
-      assert.ok(call?.type === "toolCall");
+      assert.equal(reopened.calls.confirms, 0);
+      assert.equal(reopened.calls.setModel.length, 0);
+      assert.deepEqual(reopened.calls.sentUserMessages, []);
+      assert.equal(runs().length, 1, "reopening must not relaunch work");
       fs.writeFileSync(gate, "finish");
-      const recovered = await reopened.callAndWait("subagents", call.id, call.arguments, reopenedCtx);
-      assert.equal(recovered.isError, false, JSON.stringify(recovered.content));
-      assert.equal(runs().length, 2, "one recovery, no duplicate worker launch");
+      const name = receipt.details.results[0].name!;
+      const revived = await reopened.callAndWait("message_agent", "revive", { name, message: "continue" }, reopenedCtx);
+      assert.equal(revived.isError, false, JSON.stringify(revived.content));
+      assert.equal(runs().length, 2, "one revival, no duplicate worker launch");
       const resumed = runs()[1];
       assert.ok(resumed.args.includes("--session"));
       assert.equal(resumed.session, original.session);
@@ -162,8 +144,7 @@ test(
       assert.notEqual(resumed.token, original.token);
       assert.notEqual(resumed.broker, original.broker);
       assert.notEqual(resumed.secret, original.secret);
-      assert.equal(recovered.details.results[0].name, receipt.details.results[0].name);
-      assert.deepEqual(readBudget(budget), before, "recovery reuses the original reservation key");
+      assert.deepEqual(readBudget(budget), before, "a revival reserves nothing new");
       assert.deepEqual(Object.keys(readNamesRegistry(namesFile).agents), namesBefore);
     } finally {
       if (reopenedCtx) await reopened.emit("session_shutdown", {}, reopenedCtx);

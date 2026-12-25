@@ -3,9 +3,8 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { filterAdvertisedAgents, isAgentEnabledAtLayer, parseAgentFile, type AgentConfig } from "../agents.js";
-import { getSubagentsToolDescription, selectParentModelForSubagent } from "../index.js";
+import { getSubagentsToolDescription } from "../index.js";
 import { resolveSubagentModel } from "../runner.js";
-import { RESUME_PROVIDER } from "../shared.js";
 
 function workspace(prefix: string): string {
   const root = path.join(process.cwd(), "tmp");
@@ -202,25 +201,6 @@ describe("current parent model inheritance", () => {
 
   test("agent model remains a compatibility fallback without live parent context", () => {
     assert.equal(resolveSubagentModel("anthropic/pinned"), "anthropic/pinned");
-  });
-
-  test("uses the current model for a normal tool call without looking backward", () => {
-    const current = { provider: "openai", id: "gpt-5.6-sol" };
-    const older = { provider: "anthropic", id: "claude-old" };
-    assert.equal(selectParentModelForSubagent(current, older, older, older), current);
-  });
-
-  test("recovers the preceding real model for our synthetic resume call", () => {
-    const synthetic = { provider: RESUME_PROVIDER, id: "synthetic-tool-call" };
-    const captured = { provider: "openai", id: "gpt-5.6-sol" };
-    const historical = { provider: "anthropic", id: "claude-old" };
-    assert.equal(selectParentModelForSubagent(synthetic, captured, historical, undefined), captured);
-  });
-
-  test("scans historical real models only when the current model is synthetic", () => {
-    const synthetic = { provider: RESUME_PROVIDER, id: "synthetic-tool-call" };
-    const historical = { provider: "anthropic", id: "claude-sonnet" };
-    assert.equal(selectParentModelForSubagent(synthetic, undefined, historical, undefined), historical);
   });
 });
 

@@ -4,7 +4,6 @@ import { slimDetailsForProgress } from "../extension/progress.js";
 import { collectLiveUsageSummary } from "../extension/usage.js";
 import { collectRunningBroadcastTargetsFromResult, type BroadcastTarget } from "../extension/broadcast.js";
 import { processJsonLine } from "../runner/events.js";
-import { priorDescendantUsage } from "../runner/result.js";
 import {
   buildLiveSubagentDetails,
   buildSubagentDetails,
@@ -171,7 +170,6 @@ test("subtree summaries take precedence and resume descendant baselines survive 
   });
   const projected = wire(source);
   assert.deepEqual(collectLiveUsageSummary(projected), subtree);
-  assert.deepEqual(priorDescendantUsage(projected.results[0]), priorDescendantUsage(source.results[0]));
   const resumed = details({
     ...own,
     priorDescendantUsageSummary: prior,
@@ -302,7 +300,6 @@ test("JSON durable input without messages preserves summaries, identity, resume 
   assert.deepEqual(projected.usageSummary, durable.usageSummary);
   assert.deepEqual(projected.results[0].subtreeUsageSummary, durable.results[0].subtreeUsageSummary);
   assert.deepEqual(collectLiveUsageSummary(projected), collectLiveUsageSummary(durable));
-  assert.deepEqual(priorDescendantUsage(projected.results[0]), priorDescendantUsage(durable.results[0]));
   assert.deepEqual(nodes(projected), nodes(durable));
   assert.equal(projected.results[0].finalOutput, "saved output");
   assert.equal(subagentIdentity(projected.results[0]), "name:ada");

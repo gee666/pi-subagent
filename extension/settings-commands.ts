@@ -71,18 +71,6 @@ export const SESSION_CONTROLS: Control[] = [
     choices: ["on", "off"],
   },
   {
-    name: "auto-resume",
-    env: "PI_SUBAGENT_DISABLE_RESUME",
-    description: "Offer to recover interrupted workers when opening a session, always after confirmation",
-    choiceHints: {
-      on: "Ask yes or no when opening a session; never recover on tree navigation",
-      off: "Do not automatically recover unfinished tasks; named resumes still work",
-    },
-    defaultValue: "false",
-    choices: ["on", "off"],
-    inverted: true,
-  },
-  {
     name: "intelligence",
     env: "PI_SUBAGENT_INTELLIGENCE",
     description: "Use your configured worker model presets, such as junior and senior",

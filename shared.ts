@@ -13,8 +13,6 @@ export const DEFAULT_MAX_CONCURRENCY = 8;
 export const PARALLEL_HEARTBEAT_MS = 1000;
 export const SUBAGENT_MAX_TASKS_PER_CALL_ENV = "PI_SUBAGENT_MAX_TASKS_PER_CALL";
 export const SUBAGENT_MAX_CONCURRENCY_ENV = "PI_SUBAGENT_MAX_CONCURRENCY";
-export const RESUME_PROVIDER = "pi-subagent-resume";
-export const RESUME_MODEL_ID = "synthetic-tool-call";
 
 // ---------------------------------------------------------------------------
 // Shared helpers

@@ -9,13 +9,10 @@ import { treeStoreFor, shutdownScheduler } from "../extension/scheduler.js";
 import { registerStopSubagentTool } from "../extension/stop-tool.js";
 import { killPidTreeImmediately } from "../runner/launch.js";
 import { loadSubagentSettings } from "../settings.js";
-import { readNamesRegistry, updateNamesRegistry, SUBAGENT_NAMES_CUSTOM_TYPE } from "../names.js";
-import { customEntry } from "./helpers/extension.js";
-import { buildSubagentDetails, isSubagentDetails } from "../types.js";
-import { findLatestResumableSubagentCalls } from "../resume.js";
+import { updateNamesRegistry } from "../names.js";
+import { isSubagentDetails } from "../types.js";
+import { readWorkerStops } from "../storage/worker-stops.js";
 import { fixture, until } from "./helpers/message-subagent.js";
-import { assistantSubagentCall, subagentToolResult, makeResult, makeCtx, messageEntry } from "./fixtures/resume.js";
-import { serializedDetails } from "./helpers/json.js";
 
 function alive(pid: number): boolean {
   try {
@@ -172,49 +169,11 @@ test(
       assert.equal(f.store.get(f.queuedToken)?.status, "canceled");
       assert.equal(f.store.claim(f.queuedToken), "canceled", "a canceled queued child must never be admitted");
       assert.equal(f.store.get(f.siblingToken)?.status, "running");
-      const records = readNamesRegistry(f.state.currentNamesFile).agents;
+      const stops = readWorkerStops(f.state.currentNamesFile);
       for (const name of ["Parent", "Child", "Grandchild", "Queued-descendant"]) {
-        assert.equal(
-          typeof records[name].stoppedAt,
-          "number",
-          "remote child sessions must see shared recovery markers",
-        );
+        assert.ok(stops.has(name), name);
       }
-      assert.equal(records.Sibling.stoppedAt, undefined);
-
-      const names = ["Parent", "Child", "Grandchild", "Queued-descendant", "Sibling"];
-      const tasks = names.map((name) => ({ agent: "worker", task: name }));
-      const details = Object.assign(
-        buildSubagentDetails(
-          "parallel",
-          "spawn",
-          null,
-          names.map((name) => makeResult({ name, task: name, exitCode: -1, sessionDir: `/workers/${name}` })),
-        ),
-        { asyncJobId: "launch" },
-      );
-      const entries = [
-        assistantSubagentCall("launch", tasks),
-        subagentToolResult("launch", details, false),
-        messageEntry(
-          {
-            role: "toolResult",
-            toolName: "stop_subagent",
-            toolCallId: "stop-subtree",
-            isError: Reflect.get(result, "isError") === true,
-            content: result.content,
-            details: serializedDetails(result.details),
-            timestamp: Date.now(),
-          },
-          "stopped",
-        ),
-      ];
-      const plans = findLatestResumableSubagentCalls(makeCtx(entries));
-      assert.deepEqual(
-        plans.flatMap((plan) => plan.details?.results.map((worker) => worker.name) ?? []),
-        ["Sibling"],
-        "stop output must suppress recovery for every stopped or canceled descendant",
-      );
+      assert.equal(stops.has("Sibling"), false);
     } finally {
       await f.close();
     }
@@ -251,57 +210,17 @@ test(
   },
 );
 
-test("stopping a parent suppresses historical failed descendants in a remote child session", linuxOnly, async () => {
+test("stopping a parent marks its already-failed and canceled descendants", linuxOnly, async () => {
   const f = await subtreeFixture();
   try {
-    const startedAt = Date.now() - 100;
     killPidTreeImmediately(f.grandchild);
     await until(() => !alive(f.grandchild));
     assert.equal(f.store.get(f.grandchildToken)?.status, "released");
     assert.equal(f.store.get(f.queuedToken)?.status, "canceled");
     await f.stop("Parent");
-    const records = readNamesRegistry(f.state.currentNamesFile).agents;
-    assert.equal(typeof records.Grandchild.stoppedAt, "number", "a failed terminal descendant must not resurrect");
-    assert.equal(
-      typeof records["Queued-descendant"].stoppedAt,
-      "number",
-      "an already-canceled descendant needs a shared marker too",
-    );
-    const names = ["Grandchild", "Queued-descendant", "Sibling"];
-    const tasks = names.map((name) => ({ agent: "worker", task: name }));
-    const details = Object.assign(
-      buildSubagentDetails(
-        "parallel",
-        "spawn",
-        null,
-        // Launch receipts hold running placeholders; only stop markers suppress recovery.
-        names.map((name) =>
-          makeResult({
-            name,
-            task: name,
-            startedAt,
-            sessionDir: `/workers/${name}`,
-            exitCode: -1,
-            stopReason: undefined,
-          }),
-        ),
-      ),
-      { asyncJobId: "remote-children" },
-    );
-    const entries = [
-      customEntry(SUBAGENT_NAMES_CUSTOM_TYPE, {
-        namesFile: f.state.currentNamesFile,
-        ownerId: "remote-parent",
-      }),
-      assistantSubagentCall("remote-children", tasks),
-      subagentToolResult("remote-children", details),
-    ];
-    assert.deepEqual(
-      findLatestResumableSubagentCalls(makeCtx(entries)).flatMap(
-        (plan) => plan.details?.results.map((worker) => worker.name) ?? [],
-      ),
-      ["Sibling"],
-    );
+    const stops = readWorkerStops(f.state.currentNamesFile);
+    assert.ok(stops.has("Grandchild"), "a failed terminal descendant needs a marker");
+    assert.ok(stops.has("Queued-descendant"), "an already-canceled descendant needs a shared marker too");
   } finally {
     await f.close();
   }

@@ -28,19 +28,10 @@ import {
   SUBAGENT_NAMES_CUSTOM_TYPE,
 } from "../names.js";
 import { clearRenderCaches, setHistoricalCallOrder } from "../render.js";
-import { getDefaultSubagentSessionRoot, parseBooleanEnv, SUBAGENT_RESUME_DISABLE_ENV } from "../resume.js";
-import { RESUME_PROVIDER } from "../shared.js";
+import { getDefaultSubagentSessionRoot } from "../storage/session-dirs.js";
 import { isSubagentToolName } from "../types.js";
-import { getRestorableModel } from "./models.js";
 import { ensureSubagentToolActive, filterAgentsForPrompt, isToolAvailable } from "./policy.js";
-import { maybeOfferSubagentResume } from "./resume-offer.js";
-import {
-  clearSessionTasks,
-  clearSyntheticResumeState,
-  restoreModelAfterResumeFailure,
-  scheduleSessionTask,
-  updateCombinedUsageStatus,
-} from "./runtime.js";
+import { clearSessionTasks, scheduleSessionTask, updateCombinedUsageStatus } from "./runtime.js";
 import type { ExtensionState } from "./state.js";
 
 export function registerSessionLifecycle(state: ExtensionState): void {
@@ -87,7 +78,6 @@ export function registerSessionLifecycle(state: ExtensionState): void {
     state.canDelegate = !state.disabled && state.canDelegate;
     state.maxTasksPerCall =
       parseNonNegativeInt(configuredEnv(SUBAGENT_MAX_TASKS_PER_CALL_ENV, state.settings)) ?? DEFAULT_MAX_TASKS_PER_CALL;
-    state.pendingAutomaticResume = undefined;
     state.currentBudget = undefined;
     state.budgetSetupError = undefined;
     try {
@@ -136,26 +126,9 @@ export function registerSessionLifecycle(state: ExtensionState): void {
     if (state.canDelegate && !previouslyCouldDelegate) {
       ensureSubagentToolActive(state.pi);
     }
-    state.resumeModelRegistry = ctx.modelRegistry;
-    clearSyntheticResumeState(state);
-    state.pendingResumePlans = [];
-    state.pendingInteractiveResumePrompt = null;
-    state.modelToRestoreAfterResume = undefined;
     state.onSessionReadyForInterrupt?.(ctx, event.reason);
     updateCombinedUsageStatus(state, ctx);
     try {
-      // Always repair sessions left on the synthetic resume model, even in
-      // nested subagents that can no longer delegate. Those leaf processes
-      // still need the real model to continue their own work.
-      const restorableModel = getRestorableModel(ctx, state.settings);
-      if (restorableModel) {
-        state.lastRestorableModel = restorableModel;
-        state.resumeModelRegistry = ctx.modelRegistry;
-      }
-      if (ctx.model?.provider === RESUME_PROVIDER && restorableModel) {
-        await state.pi.setModel(restorableModel);
-      }
-
       const discovery = discoverAgents(ctx.cwd, "both", state.settings);
       state.discoveredAgents = filterAgentsForPrompt(
         discovery.agents,
@@ -220,15 +193,9 @@ export function registerSessionLifecycle(state: ExtensionState): void {
         state.currentOwnerId = state.currentSessionId;
       }
 
-      const restoredBrokerJobs = await restoreBrokerJobs(state, ctx);
-      if (restoredBrokerJobs) return;
-      const resumeDisabled = parseBooleanEnv(configuredEnv(SUBAGENT_RESUME_DISABLE_ENV, state.settings)) === true;
-      if (!state.canDelegate || resumeDisabled || (event.reason !== "resume" && event.reason !== "startup")) return;
-
-      await maybeOfferSubagentResume(state, ctx);
+      restoreBrokerJobs(state, ctx);
     } catch (err) {
       console.error("[pi-subagent] Error in session_start:", err);
-      await restoreModelAfterResumeFailure(state, ctx);
     }
   });
 
@@ -278,12 +245,7 @@ async function teardownSession(state: ExtensionState, parking: boolean): Promise
 
 /** Drop session bindings. A reload hand-off keeps the live worker records. */
 function unbindSession(state: ExtensionState, dropWorkers: boolean): void {
-  clearSyntheticResumeState(state);
-  state.pendingResumePlans = [];
-  state.pendingInteractiveResumePrompt = null;
-  state.modelToRestoreAfterResume = undefined;
   state.latestSessionCtx = undefined;
-  state.resumeModelRegistry = undefined;
   state.forcedErrorToolCallIds.clear();
   state.approvedProjectAgentDirsForSession.clear();
   clearRenderCaches();

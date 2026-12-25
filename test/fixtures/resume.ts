@@ -93,73 +93,6 @@ export function subagentToolResult(
   );
 }
 
-export function trailingAbortedAssistant(): SessionEntry {
-  return messageEntry(
-    {
-      role: "assistant",
-      content: [],
-      stopReason: "aborted",
-      errorMessage: "Request aborted",
-      timestamp: Date.now(),
-    },
-    "assistant-aborted-cleanup",
-  );
-}
-
-export function assistantText(text: string): SessionEntry {
-  return messageEntry(
-    {
-      role: "assistant",
-      content: [{ type: "text", text }],
-      stopReason: "stop",
-      timestamp: Date.now(),
-    },
-    "assistant-text",
-  );
-}
-
-export function userText(text: string): SessionEntry {
-  return messageEntry(
-    {
-      role: "user",
-      content: [{ type: "text", text }],
-      timestamp: Date.now(),
-    },
-    "user-text",
-  );
-}
-
-function modelChange(provider: string, modelId: string): SessionEntry {
-  return {
-    type: "model_change",
-    id: `model-${provider}-${modelId}`,
-    parentId: null,
-    timestamp: new Date().toISOString(),
-    provider,
-    modelId,
-  };
-}
-
-function thinkingLevelChange(): SessionEntry {
-  return {
-    type: "thinking_level_change",
-    id: "thinking-change",
-    parentId: null,
-    timestamp: new Date().toISOString(),
-    thinkingLevel: "medium",
-  };
-}
-
-export function failedSyntheticResumeTail(): SessionEntry[] {
-  return [
-    modelChange("pi-subagent-resume", "synthetic-tool-call"),
-    thinkingLevelChange(),
-    userText("Resuming 2 subagents..."),
-    trailingAbortedAssistant(),
-    modelChange("anthropic", "claude-sonnet-4-6"),
-  ];
-}
-
 export function makeCtx(entries: SessionEntry[]): ExtensionContext {
   const sessionManager = SessionManager.inMemory();
   sessionManager.getLeafId = () => entries.at(-1)?.id ?? null;
@@ -168,10 +101,10 @@ export function makeCtx(entries: SessionEntry[]): ExtensionContext {
   return {
     sessionManager,
     get ui(): never {
-      throw new Error("UI is not used by resume detection");
+      throw new Error("UI is not used here");
     },
     get modelRegistry(): never {
-      throw new Error("Model registry is not used by resume detection");
+      throw new Error("Model registry is not used here");
     },
     mode: "json",
     hasUI: false,

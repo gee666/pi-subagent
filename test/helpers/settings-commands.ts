@@ -6,7 +6,7 @@ import { settingsFixture } from "./settings.js";
 
 export function setup(overrides: Record<string, unknown> = {}) {
   const f = settingsFixture();
-  f.write(f.agent, { resume: { disableAuto: true }, ...overrides });
+  f.write(f.agent, { ...overrides });
   process.env.PI_SUBAGENT_SESSION_ROOT = path.join(f.root, "sessions");
   const host = createExtensionHarness();
   const entries: SessionEntry[] = [];

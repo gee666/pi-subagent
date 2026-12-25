@@ -26,19 +26,15 @@ test("stop sidecars merge concurrent events monotonically and ignore incomplete 
   }
 });
 
-test("corrupt stop markers fail closed without treating a valid names registry as corrupt", () => {
+test("corrupt stop markers fail without affecting the names registry", () => {
   const f = settingsFixture();
   try {
     const file = path.join(f.root, "names.json");
     fs.writeFileSync(file, JSON.stringify({ version: 1, counters: {}, agents: {} }));
     persistWorkerStops(file, ["Ada"]);
     fs.writeFileSync(path.join(`${file}.stops`, "bad.json"), "malformed");
-    assert.throws(() => readNamesRegistry(file), /automatic recovery is blocked/);
-    assert.equal(
-      fs.readdirSync(f.root).some((name) => name.includes(".corrupt-")),
-      false,
-    );
-    assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")).agents, {});
+    assert.throws(() => readWorkerStops(file), /Invalid worker stop marker/);
+    assert.deepEqual(readNamesRegistry(file).agents, {});
   } finally {
     f.close();
   }

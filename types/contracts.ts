@@ -76,7 +76,7 @@ export const MAX_LIVE_LOG_ENTRIES = 6;
 
 /** Result of a single subagent invocation. Live results include rich fields;
  * durable parent-session refs retain the compact completion/outcome fields needed
- * for crash-resume while omitting full transcripts and live-only state. */
+ * across restarts while omitting full transcripts and live-only state. */
 export interface SingleResult {
   agent: string;
   agentSource: "user" | "project" | "builtin" | "default" | "unknown";
@@ -112,7 +112,7 @@ export interface SingleResult {
   finalOutput?: string;
   /** Own + descendant usage retained when full nested transcripts are omitted. */
   subtreeUsageSummary?: SubagentUsageSummary;
-  /** Live resume baseline for pre-crash descendants whose transcripts were compacted. */
+  /** Descendant usage from before a relaunch, saved by older releases. */
   priorDescendantUsageSummary?: SubagentUsageSummary;
   /** Number of stderr characters omitted from the durable parent-session details. */
   stderrTruncatedChars?: number;

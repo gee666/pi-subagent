@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { test } from "node:test";
 import { SessionManager, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { findPersistedBudget, readBudget } from "../budget.js";
-import { getDefaultSubagentSessionRoot } from "../resume.js";
+import { getDefaultSubagentSessionRoot } from "../storage/session-dirs.js";
 import { createExtensionHarness } from "./helpers/extension.js";
 
 test("in-memory sessions initialize their subagent root and budget without --session-dir", async () => {
@@ -17,7 +17,6 @@ test("in-memory sessions initialize their subagent root and budget without --ses
     PI_SUBAGENT_NAMES_FILE: "",
     PI_SUBAGENT_DEPTH: "0",
     PI_SUBAGENT_MAX_TOTAL_AGENTS: "5",
-    PI_SUBAGENT_DISABLE_RESUME: "true",
     PI_SUBAGENT_DISABLED: "false",
   };
   const previous = Object.fromEntries(Object.keys(variables).map((key) => [key, process.env[key]]));

@@ -3,6 +3,7 @@ import test from "node:test";
 import { executeParallelSubprocess } from "../runner/parallel.js";
 import type { DetailsFactory, RunningSubagentHandle } from "../runner/options.js";
 import { buildLiveSubagentDetails, buildSubagentDetails, emptyUsage } from "../types.js";
+import { replayWorkerSettings } from "./helpers/replay-worker.js";
 import { makeResult } from "./helpers/results.js";
 
 const agent = { name: "worker", description: "test", systemPrompt: "", source: "builtin" as const, filePath: "" };
@@ -75,7 +76,6 @@ test(
       },
       factory,
       undefined,
-      undefined,
       false,
       undefined,
       undefined,
@@ -132,7 +132,6 @@ test("background infrastructure failure aborts and drains siblings before return
     undefined,
     durable,
     undefined,
-    undefined,
     false,
     undefined,
     undefined,
@@ -183,7 +182,6 @@ test("parallel calls without observers build no per-event progress details", { t
     undefined,
     factory,
     undefined,
-    undefined,
     false,
     undefined,
     undefined,
@@ -197,16 +195,18 @@ test("parallel calls without observers build no per-event progress details", { t
 
 test("compacting completed subtrees preserves canonical and compatibility accounting", async () => {
   const nested = makeResult({ name: "nested", usage: { ...emptyUsage(), cost: 4, input: 7 } });
-  const parent = makeResult({
-    name: "parent",
-    usage: { ...emptyUsage(), cost: 2, input: 3 },
-    messages: [
-      { role: "toolResult", toolName: "subagents", details: buildSubagentDetails("single", "spawn", null, [nested]) },
-    ],
-  });
+  const messages = [
+    { role: "toolResult", toolName: "subagents", details: buildSubagentDetails("single", "spawn", null, [nested]) },
+    {
+      role: "assistant",
+      content: [{ type: "text", text: "done" }],
+      stopReason: "stop",
+      usage: { input: 3, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 3, cost: { total: 2 } },
+    },
+  ];
   const result = await executeParallelSubprocess(
     [{ agent: "worker", task: "saved" }],
-    [],
+    [agent],
     process.cwd(),
     0,
     3,
@@ -215,14 +215,13 @@ test("compacting completed subtrees preserves canonical and compatibility accoun
     undefined,
     undefined,
     durable,
-    [parent],
     undefined,
     false,
     undefined,
     undefined,
     undefined,
     undefined,
-    { settings: {}, compactCompletedResults: true },
+    { settings: replayWorkerSettings(messages), compactCompletedResults: true },
   );
   assert.equal(result.details.usageSummary?.costUsd, 6);
   assert.equal(result.details.aggregatedUsage.cost, 6);
@@ -250,7 +249,6 @@ test("stderr-only failures still explain the error after async transcript releas
     undefined,
     undefined,
     durable,
-    undefined,
     undefined,
     false,
     undefined,

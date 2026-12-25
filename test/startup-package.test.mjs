@@ -111,10 +111,10 @@ test("the unpacked package preserves the source entry's public exports", () => {
   writeFileSync(
     sourceFile,
     `
-    import extension, { selectParentModelForSubagent, getSubagentsToolDescription, collectCombinedUsageStatusLine, collectLiveUsageSummary } from ${JSON.stringify(f.manifest.name)};
+    import extension, { getSubagentsToolDescription, collectCombinedUsageStatusLine, collectLiveUsageSummary } from ${JSON.stringify(f.manifest.name)};
     import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
     const register: (pi: ExtensionAPI) => void = extension;
-    void [register, selectParentModelForSubagent, getSubagentsToolDescription, collectCombinedUsageStatusLine, collectLiveUsageSummary];
+    void [register, getSubagentsToolDescription, collectCombinedUsageStatusLine, collectLiveUsageSummary];
   `,
   );
   run(process.execPath, [

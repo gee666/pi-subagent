@@ -2,9 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { formatNameSuffix } from "../extension/execution.js";
-import { executeParallelSubprocess } from "../runner/parallel.js";
-import { buildSubagentDetails } from "../types.js";
+import { parallelResultContent } from "../runner/parallel-result.js";
 import { makeResult } from "./helpers/results.js";
 import { createExtensionHarness } from "./helpers/extension.js";
 import { settingsFixture } from "./helpers/settings.js";
@@ -17,56 +15,19 @@ const cases = [
   { name: undefined, agent: "", intelligence: "senior", label: "Senior" },
   { name: undefined, agent: "", intelligence: undefined, label: "subagent" },
 ];
-const makeDetails = (results: Parameters<typeof buildSubagentDetails>[3]) =>
-  buildSubagentDetails("parallel", "spawn", null, results);
 
-test("single response name suffixes retain intelligence and omit empty type parentheses", () => {
-  for (const { name, agent, intelligence, label } of cases) {
-    assert.equal(
-      formatNameSuffix(makeResult({ name, agent, intelligence })),
-      name ? `\n\n(subagent: ${label} — resume with the name ${name})` : "",
-    );
-  }
-  assert.equal(formatNameSuffix(undefined), "");
-});
-
-test("parallel success and failure responses share optional identity qualifiers", async () => {
-  const f = settingsFixture();
-  try {
-    for (const failed of [false, true]) {
-      for (const { name, agent, intelligence, label } of cases) {
-        const previous = makeResult({ name, agent, intelligence, finalOutput: "Done.", exitCode: failed ? 1 : 0 });
-        const response = await executeParallelSubprocess(
-          [{ agent, task: "Work" }],
-          agent ? [{ name: agent, description: "", systemPrompt: "", source: "user", filePath: "" }] : [],
-          f.project,
-          0,
-          3,
-          [],
-          false,
-          AbortSignal.abort(),
-          undefined,
-          makeDetails,
-          [previous],
-          undefined,
-          false,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          { settings: {}, names: [name], resumeSettings: [{ intelligence }] },
-        );
-        const identity = name || agent || intelligence ? `[${label}]` : label;
-        assert.equal(
-          response.content[0].text,
-          `Parallel: ${failed ? 0 : 1}/1 succeeded\n\n${identity} ${failed ? "failed: Subagent was aborted." : "completed: Done."}`,
-        );
-        assert.doesNotMatch(response.content[0].text, /\(\)|\[\]|Senior\/\)/);
-        assert.equal(response.isError, failed ? true : undefined);
-      }
+test("parallel success and failure responses share optional identity qualifiers", () => {
+  for (const failed of [false, true]) {
+    for (const { name, agent, intelligence, label } of cases) {
+      const outcome = failed ? { exitCode: 1, errorMessage: "boom" } : { exitCode: 0, finalOutput: "Done." };
+      const response = parallelResultContent([makeResult({ name, agent, intelligence, ...outcome })]);
+      const identity = name || agent || intelligence ? `[${label}]` : label;
+      assert.equal(
+        response.content[0].text,
+        `Parallel: ${failed ? 0 : 1}/1 succeeded\n\n${identity} ${failed ? "failed: boom" : "completed: Done."}`,
+      );
+      assert.equal(response.isError, failed ? true : undefined);
     }
-  } finally {
-    f.close();
   }
 });
 

@@ -19,7 +19,6 @@ test("leaf workers persist per-run preset metadata, including explicit omission 
     PI_CODING_AGENT_DIR: path.join(root, "agent"),
     PI_SUBAGENT_DEPTH: "1",
     PI_SUBAGENT_BUDGET_DIR: "",
-    PI_SUBAGENT_DISABLE_RESUME: "true",
     PI_SUBAGENT_RUN_INTELLIGENCE: JSON.stringify("junior"),
   };
   const previous = Object.fromEntries(Object.keys(variables).map((key) => [key, process.env[key]]));

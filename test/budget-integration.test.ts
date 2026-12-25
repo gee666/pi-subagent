@@ -26,7 +26,6 @@ async function withSetup(
     PI_SUBAGENT_BUDGET_DIR: "",
     PI_SUBAGENT_CONFIRM_PROJECT_AGENTS: "false",
     PI_SUBAGENT_PI_COMMAND: process.execPath,
-    PI_SUBAGENT_DISABLE_RESUME: "true",
   };
   const script = path.join(dir, "fake-pi.cjs");
   fs.writeFileSync(

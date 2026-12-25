@@ -212,13 +212,13 @@ test("the production extension env inventory contains only mapped settings, alia
   assert.deepEqual([...found].sort(), [...expected].sort());
 });
 
-test("removed resume.disabled and resume.prompt JSON are ignored while auto-resume remains supported", (t) => {
+test("removed resume settings are ignored", (t) => {
   const warnings: unknown[][] = [];
   t.mock.method(console, "warn", (...args: unknown[]) => warnings.push(args));
   const settings = readSettings({ resume: { disabled: true, disableAuto: true, prompt: false } }, "test");
-  assert.deepEqual(settings, { PI_SUBAGENT_DISABLE_RESUME: "true" });
+  assert.deepEqual(settings, {});
   assert.deepEqual(warnings, []);
-  for (const removed of ["DISABLE_RESUMABLE_SUBAGENTS", "PI_SUBAGENT_RESUME_PROMPT"]) {
+  for (const removed of ["DISABLE_RESUMABLE_SUBAGENTS", "PI_SUBAGENT_RESUME_PROMPT", "PI_SUBAGENT_DISABLE_RESUME"]) {
     assert.equal(
       SETTING_DEFINITIONS.some(([, , env]) => String(env) === removed),
       false,

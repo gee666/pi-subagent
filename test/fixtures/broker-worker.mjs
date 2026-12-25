@@ -130,8 +130,8 @@ if (depth === 1) {
       kind: "restored",
       name: ownerName,
       context: ctx.sessionManager.getEntries().some((entry) => entry.customType === "saved-parent-context"),
-      restored: await restoreBrokerJobs(state, ctx),
     });
+  if (resume) restoreBrokerJobs(state, ctx);
 }
 let prompted = false;
 readline.createInterface({ input: process.stdin }).on("line", async (line) => {
@@ -169,7 +169,6 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
       signal,
       undefined,
       makeDetailsFactory(null, "spawn"),
-      undefined,
       (index) => path.join(root, `${childNames[index]}-session`),
       false,
       undefined,

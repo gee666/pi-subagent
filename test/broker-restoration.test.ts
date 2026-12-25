@@ -72,7 +72,7 @@ test("an ACK without persisted completion context replays the saved result, neve
       sessionManager: { getEntries: () => entries, getLeafId: () => null, getSessionFile: () => undefined },
     } as unknown as ExtensionContext;
     f.state.latestSessionCtx = ctx;
-    assert.equal(await restoreBrokerJobs(f.state, ctx), true);
+    restoreBrokerJobs(f.state, ctx);
     assert.equal(
       f.state.activeResumeNames.has(f.name),
       true,
@@ -101,7 +101,7 @@ test("an ACK without persisted completion context replays the saved result, neve
         "persisted-completion",
       ),
     );
-    assert.equal(await restoreBrokerJobs(f.state, ctx), false);
+    restoreBrokerJobs(f.state, ctx);
     await delay(30);
     assert.equal(sent.length, 1, "persisted completion context must not be injected twice");
     assert.equal(store.snapshot().filter((entry) => entry.name === f.name).length, 1);

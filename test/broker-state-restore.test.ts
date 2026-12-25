@@ -23,7 +23,6 @@ for (const status of ["queued", "suspended", "waking"] as const) {
     let worker: ReturnType<typeof spawn> | undefined;
     let closed: Promise<unknown> | undefined;
     try {
-      f.write(f.agent, { resume: { disableAuto: false, prompt: true } });
       Object.assign(process.env, parent.env, { PI_SUBAGENT_DEPTH: "1", PI_SUBAGENT_MAX_DEPTH: "3" });
       const budget = createBudget(path.join(f.root, "budget"), 2);
       const task = { agent: "worker", task: "saved child", max_subagents_allowed: 1 };
@@ -93,7 +92,7 @@ for (const status of ["queued", "suspended", "waking"] as const) {
       const before = parent.store.snapshot();
       await host.emit("session_start", { reason: "startup" }, ctx);
       assert.equal(host.calls.confirms, 0);
-      assert.equal(host.calls.setModel.length, 0, "live broker work must not trigger synthetic recovery");
+      assert.equal(host.calls.setModel.length, 0, "live broker work must not switch the model");
       assert.deepEqual(parent.store.snapshot(), before, "watch restoration cannot claim or recreate worker slots");
       assert.equal(parent.store.get(receipt.token)?.status, status);
       const message = await host.call("message_agent", "check-status", { name: "Child", message: "continue" }, ctx);

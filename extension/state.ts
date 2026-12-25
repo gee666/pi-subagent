@@ -4,13 +4,11 @@ import type { ExtensionAPI, SessionStartEvent } from "@earendil-works/pi-coding-
 import type { AgentConfig } from "../agents.js";
 import type { SubagentBudget } from "../budget.js";
 import { loadPiSubagentsConfig, type PiSubagentsConfig } from "../config.js";
-import type { ResumableSubagentCall } from "../resume.js";
 import type { RunningSubagentHandle } from "../runner.js";
 import { DEFAULT_MAX_TASKS_PER_CALL, parseNonNegativeInt, SUBAGENT_MAX_TASKS_PER_CALL_ENV } from "../shared.js";
 import type { SubagentUsageSummary } from "../types.js";
 import type { BroadcastTarget } from "./broadcast.js";
-import type { ResumeModel, ResumeModelRegistry, SessionContext } from "./contracts.js";
-import type { SyntheticResumeState } from "./models.js";
+import type { SessionContext } from "./contracts.js";
 import { resolveDelegationDepthConfig, type DelegationDepthConfig } from "./policy.js";
 
 import type { BackgroundJob } from "./async-jobs.js";
@@ -40,10 +38,7 @@ export interface ExtensionState extends DelegationDepthConfig {
   /** Replays a retained completion: accounting only for stopped work, or visible without a wake. */
   pendingCompletionInterrupts: Map<string, (mode: CompletionReplay) => void>;
   interruptEpoch: number;
-  /** Recovery-only cancellation; tree browsing must not interrupt live workers. */
-  resumeEpoch: number;
   onSessionReadyForInterrupt?: (ctx: SessionContext, reason: SessionStartEvent["reason"]) => void;
-  pendingAutomaticResume?: { prompt: string; interruptEpoch: number; resumeEpoch: number };
   pi: ExtensionAPI;
   settings?: SubagentSettings;
   sessionSettings?: SubagentSettings;
@@ -54,14 +49,10 @@ export interface ExtensionState extends DelegationDepthConfig {
   intelligencePresets?: PiSubagentsConfig["intelligencePresets"];
   intelligencePresetsFile?: string;
   refreshRegisteredToolPrompts?: (cwd: string, includeProject: boolean, config?: PiSubagentsConfig) => void;
-  resumeModelRegistry?: ResumeModelRegistry;
-  lastRestorableModel?: ResumeModel;
   latestSessionCtx?: SessionContext;
-  pendingInteractiveResumePrompt: string | null;
   lifecycleGeneration: number;
   sessionActive: boolean;
   scheduledTasks: Set<ReturnType<typeof setTimeout>>;
-  resumeState: SyntheticResumeState;
   maxTasksPerCall: number;
   discoveredAgents: AgentConfig[];
   currentSessionId: string;
@@ -72,9 +63,6 @@ export interface ExtensionState extends DelegationDepthConfig {
   /** Machine-wide identity of a main agent; subagents never hold one. */
   mainAgent?: { dir: string; record: MainAgentRecord; timer: ReturnType<typeof setInterval> };
   budgetSetupError?: unknown;
-  pendingResumePlans: ResumableSubagentCall[];
-  recoveryPlansByToolCallId?: Map<string, ResumableSubagentCall>;
-  modelToRestoreAfterResume?: ResumeModel;
   approvedProjectAgentDirsForSession: Set<string>;
   activeSubagents: Map<
     number,
@@ -99,11 +87,9 @@ export function createExtensionState(pi: ExtensionAPI): ExtensionState {
     disabled,
     canDelegate: !disabled && depth.canDelegate,
     configuredToolPrompts: config.toolPrompts,
-    pendingInteractiveResumePrompt: null,
     lifecycleGeneration: 0,
     sessionActive: false,
     scheduledTasks: new Set(),
-    resumeState: { plans: [], phase: "tool", trigger: "resumePrompt" },
     maxTasksPerCall:
       parseNonNegativeInt(configuredEnv(SUBAGENT_MAX_TASKS_PER_CALL_ENV, config.settings)) ??
       DEFAULT_MAX_TASKS_PER_CALL,
@@ -112,13 +98,11 @@ export function createExtensionState(pi: ExtensionAPI): ExtensionState {
     currentSubagentSessionRoot: "",
     currentNamesFile: "",
     currentOwnerId: "ephemeral",
-    pendingResumePlans: [],
     approvedProjectAgentDirsForSession: new Set(),
     backgroundJobs: new Map(),
     pendingCompletionDeliveries: new Map(),
     pendingCompletionInterrupts: new Map(),
     interruptEpoch: 0,
-    resumeEpoch: 0,
     activeSubagents: new Map(),
     activeResumeNames: new Set(),
     forcedErrorToolCallIds: new Set(),

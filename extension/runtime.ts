@@ -10,34 +10,10 @@ import {
   SubagentBudgetError,
   type SubagentBudget,
 } from "../budget.js";
-import { buildSubagentSessionDir } from "../resume.js";
-import { RESUME_PROVIDER } from "../shared.js";
-import type { ResumeModel, SessionContext } from "./contracts.js";
-import { findLastNonResumeModel, getEnvFallbackModel, selectParentModelForSubagent } from "./models.js";
+import { buildSubagentSessionDir } from "../storage/session-dirs.js";
+import type { SessionContext } from "./contracts.js";
 import type { ExtensionState } from "./state.js";
 import { collectCombinedUsageStatusLine } from "./usage.js";
-
-export function clearSyntheticResumeState(state: ExtensionState): void {
-  state.recoveryPlansByToolCallId?.clear();
-  state.resumeState.plans = [];
-  state.resumeState.phase = "tool";
-  state.resumeState.trigger = "resumePrompt";
-}
-
-export function getParentModelForSubagent(state: ExtensionState, ctx: SessionContext): ResumeModel | undefined {
-  const currentModel = ctx?.model;
-  // Avoid historical lookup during normal calls: the current assistant
-  // response is the one that emitted the subagents tool call.
-  if (currentModel?.provider && currentModel.provider !== RESUME_PROVIDER) {
-    return currentModel;
-  }
-  return selectParentModelForSubagent(
-    currentModel,
-    state.modelToRestoreAfterResume,
-    findLastNonResumeModel(ctx) ?? getEnvFallbackModel(ctx, state.settings),
-    state.lastRestorableModel,
-  );
-}
 
 /** During a reload hand-off no session is bound yet. Queue session work for the adopting instance. */
 export function deferDuringReload(state: ExtensionState, generation: number, run: () => void): boolean {
@@ -54,14 +30,11 @@ export function scheduleSessionTask(
   state: ExtensionState,
   callback: () => void,
   delayMs: number,
-  cancelOnInterrupt = false,
   durable = false,
 ): void {
   const expectedGeneration = state.lifecycleGeneration;
-  const interruptEpoch = state.interruptEpoch ?? 0;
   const run = () => {
     if (!state.sessionActive || expectedGeneration !== state.lifecycleGeneration) return;
-    if (cancelOnInterrupt && interruptEpoch !== (state.interruptEpoch ?? 0)) return;
     callback();
   };
   const timer = setTimeout(() => {
@@ -78,35 +51,6 @@ export function clearSessionTasks(state: ExtensionState, keepDurable = false): v
     clearTimeout(timer);
     state.scheduledTasks.delete(timer);
   }
-}
-
-export function sendAutomaticResumePrompt(state: ExtensionState, prompt: string): void {
-  state.pendingAutomaticResume = {
-    prompt,
-    interruptEpoch: state.interruptEpoch ?? 0,
-    resumeEpoch: state.resumeEpoch ?? 0,
-  };
-  state.pi.sendUserMessage(prompt, { deliverAs: "steer" });
-}
-
-export async function restoreVisibleModelForResume(
-  state: ExtensionState,
-  expectedGeneration = state.lifecycleGeneration,
-): Promise<ResumeModel | undefined> {
-  if (!state.sessionActive || expectedGeneration !== state.lifecycleGeneration) return undefined;
-  const restore = state.modelToRestoreAfterResume ?? state.lastRestorableModel;
-  if (!restore) return undefined;
-  state.lastRestorableModel = restore;
-  if (state.latestSessionCtx?.model?.provider === RESUME_PROVIDER) {
-    try {
-      await state.pi.setModel(restore);
-    } catch (err) {
-      if (state.sessionActive && expectedGeneration === state.lifecycleGeneration) {
-        console.error("[pi-subagent] Failed to restore real model during resume:", err);
-      }
-    }
-  }
-  return restore;
 }
 
 export function ensureBudget(state: ExtensionState): SubagentBudget {
@@ -146,25 +90,6 @@ export function ensureBudget(state: ExtensionState): SubagentBudget {
   }
   readBudget(state.currentBudget);
   return state.currentBudget;
-}
-
-export async function restoreModelAfterResumeFailure(
-  state: ExtensionState,
-  ctx?: { ui?: { notify?: (message: string, type?: "info" | "warning" | "error") => void } },
-) {
-  if (!state.sessionActive) return;
-  const restore = state.modelToRestoreAfterResume;
-  state.modelToRestoreAfterResume = undefined;
-  state.pendingResumePlans = [];
-  clearSyntheticResumeState(state);
-  if (!restore) return;
-  try {
-    await state.pi.setModel(restore);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    ctx?.ui?.notify?.(`Failed to restore model after subagent resume error: ${message}`, "error");
-    console.error("[pi-subagent] Failed to restore model after resume error:", err);
-  }
 }
 
 export function updateCombinedUsageStatus(state: ExtensionState, ctx?: SessionContext): void {

@@ -7,15 +7,13 @@ import type { ExtensionAPI, SessionEntry } from "@earendil-works/pi-coding-agent
 import { createBudget, readBudget, SUBAGENT_BUDGET_CUSTOM_TYPE } from "../budget.js";
 import { resolveDelegationDepthConfig, getProjectAgentConfirmationSetting } from "../extension/policy.js";
 import { readSettings } from "../settings.js";
-import { getEnvFallbackModel } from "../extension/models.js";
-import { RESUME_PROVIDER } from "../shared.js";
-import { createExtensionHarness, customEntry, hostDouble, resumeBranch } from "./helpers/extension.js";
+import { createExtensionHarness, customEntry, hostDouble } from "./helpers/extension.js";
 import { settingsFixture } from "./helpers/settings.js";
 
 test("project settings load after trust, refresh on session switches and can enable initially blocked delegation", async () => {
   const f = settingsFixture();
   try {
-    f.write(f.agent, { delegation: { depth: 0 }, resume: { disableAuto: true } });
+    f.write(f.agent, { delegation: { depth: 0 } });
     f.write(path.join(f.project, ".pi"), {
       delegation: { depth: 3 },
       limits: { tasksPerCall: 1, total: 0 },
@@ -90,7 +88,7 @@ test("disabled setting respects startup env precedence and trusted project disab
 test("trusted project JSON can re-enable a personally disabled extension but env disables remain final", async () => {
   const f = settingsFixture();
   try {
-    f.write(f.agent, { extension: { disabled: true }, resume: { disableAuto: true } });
+    f.write(f.agent, { extension: { disabled: true } });
     f.write(path.join(f.project, ".pi"), { extension: { disabled: false } }, "pi-subagents.json");
     const host = createExtensionHarness();
     assert.equal(host.tools.size, 0);
@@ -157,60 +155,6 @@ test("JSON cannot loosen child depth/cycle grants or replace a child's zero bran
   }
 });
 
-test("auto-resume switch applies to lifecycle handlers with env priority", async () => {
-  const f = settingsFixture();
-  try {
-    f.write(f.agent, { resume: { disableAuto: true } });
-    const host = createExtensionHarness();
-    const ctx = host.makeCtx(resumeBranch(), { cwd: f.project });
-    await host.emit("session_start", { reason: "resume" }, ctx);
-    await host.emit("session_tree", {}, ctx);
-    assert.equal(host.calls.confirms, 0);
-    assert.equal(host.calls.setModel.length, 0);
-    process.env.PI_SUBAGENT_DISABLE_RESUME = "false";
-    await host.emit("session_start", { reason: "resume" }, ctx);
-    assert.equal(host.calls.confirms, 1);
-    await host.emit("session_shutdown", {}, ctx);
-  } finally {
-    f.close();
-  }
-});
-
-test("legacy resume-prompt env and JSON cannot skip the recovery confirmation", async () => {
-  const f = settingsFixture();
-  // The fixture no longer tracks this removed setting, so restore it here.
-  const previous = process.env.PI_SUBAGENT_RESUME_PROMPT;
-  try {
-    for (const source of ["env", "json"] as const) {
-      if (source === "env") process.env.PI_SUBAGENT_RESUME_PROMPT = "false";
-      else delete process.env.PI_SUBAGENT_RESUME_PROMPT;
-      f.write(f.agent, { resume: { disableAuto: false, ...(source === "json" ? { prompt: false } : {}) } });
-      for (const accept of [true, false]) {
-        const host = createExtensionHarness({ confirmAnswer: accept });
-        const ctx = host.makeCtx(resumeBranch(), { cwd: f.project });
-        await host.emit("session_start", { reason: "resume" }, ctx);
-        assert.equal(host.calls.confirms, 1, `${source} prompt=false must still ask`);
-        assert.equal(
-          host.calls.setModel.some((value) => value.provider === RESUME_PROVIDER),
-          accept,
-          `${source}: only an accepted confirmation resumes`,
-        );
-        await host.emit("session_shutdown", {}, ctx);
-
-        const headless = createExtensionHarness();
-        const headlessCtx = headless.makeCtx(resumeBranch(), { cwd: f.project, hasUI: false });
-        await headless.emit("session_start", { reason: "resume" }, headlessCtx);
-        assert.equal(headless.calls.setModel.length, 0, `${source}: no UI skips recovery instead of resuming`);
-        await headless.emit("session_shutdown", {}, headlessCtx);
-      }
-    }
-  } finally {
-    if (previous === undefined) delete process.env.PI_SUBAGENT_RESUME_PROMPT;
-    else process.env.PI_SUBAGENT_RESUME_PROMPT = previous;
-    f.close();
-  }
-});
-
 test("legacy resume-disable env and JSON cannot disable named-worker messaging", async () => {
   const f = settingsFixture();
   try {
@@ -232,21 +176,13 @@ test("legacy resume-disable env and JSON cannot disable named-worker messaging",
   }
 });
 
-test("project-agent confirmation and synthetic fallback-model helpers use the settings snapshot", () => {
+test("project-agent confirmation uses the settings snapshot", () => {
   const f = settingsFixture();
   try {
-    const settings = readSettings(
-      { agents: { confirmProject: "session" }, models: { fallback: "local/small" } },
-      "test",
-    );
+    const settings = readSettings({ agents: { confirmProject: "session" } }, "test");
     assert.equal(getProjectAgentConfirmationSetting(settings), "session");
     process.env.PI_SUBAGENT_CONFIRM_PROJECT_AGENTS = "true";
     assert.equal(getProjectAgentConfirmationSetting(settings), "ask");
-    const host = createExtensionHarness();
-    const ctx = host.makeCtx([]);
-    assert.equal(getEnvFallbackModel(ctx, settings)?.id, "small");
-    process.env.PI_SUBAGENT_FALLBACK_MODEL = "other/large";
-    assert.equal(getEnvFallbackModel(ctx, settings)?.id, "large");
   } finally {
     f.close();
   }

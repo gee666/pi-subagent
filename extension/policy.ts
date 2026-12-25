@@ -270,14 +270,6 @@ export function isRpcMode(argv: string[]): boolean {
   return false;
 }
 
-export function hasCliInitialPrompt(argv: string[]): boolean {
-  for (let i = 2; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === "-p" || arg === "--print") return true;
-  }
-  return false;
-}
-
 export function isStreamingSteerInput(event: { streamingBehavior?: string }, ctx: { isIdle: () => boolean }): boolean {
   // Newer Pi versions provide this directly. Undefined means the input was
   // submitted while idle; "followUp" means it is queued for the next turn.

@@ -15,7 +15,6 @@ test("zero-allowance workers retain stop controls but hide delegation until resu
     PI_SUBAGENT_DEPTH: "1",
     PI_SUBAGENT_MAX_DEPTH: "3",
     PI_SUBAGENT_BUDGET_DIR: "",
-    PI_SUBAGENT_DISABLE_RESUME: "true",
     ...tree.env,
   };
   const previous = Object.fromEntries(Object.keys(variables).map((key) => [key, process.env[key]]));

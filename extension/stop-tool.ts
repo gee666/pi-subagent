@@ -3,7 +3,7 @@ import { Type } from "@sinclair/typebox";
 import { readNamesRegistry } from "../names.js";
 import { renderResult } from "../render.js";
 import { killPidTreeImmediately } from "../runner/launch.js";
-import { markStoppedNames } from "../storage/stopped-workers.js";
+import { persistWorkerStops } from "../storage/worker-stops.js";
 import { buildSubagentDetails, DEFAULT_DELEGATION_MODE, STOP_SUBAGENT_TOOL_NAME } from "../types.js";
 import { validatePreparedArguments } from "./schemas.js";
 import { schedulerFor } from "./scheduler.js";
@@ -123,9 +123,9 @@ export function registerStopSubagentTool(state: ExtensionState): void {
         const stoppedNames = stopped.stoppedNames;
         let warning: string | undefined;
         try {
-          await markStoppedNames(state.currentNamesFile, stoppedNames);
+          persistWorkerStops(state.currentNamesFile, stoppedNames);
         } catch (error) {
-          warning = `Workers were stopped, but saving recovery stop markers failed: ${error instanceof Error ? error.message : String(error)}`;
+          warning = `Workers were stopped, but saving stop markers failed: ${error instanceof Error ? error.message : String(error)}`;
         }
         const isError = !!warning || statuses.some(({ status }) => status === "unknown" || status === "error");
         if (isError) state.forcedErrorToolCallIds.add(toolCallId);
